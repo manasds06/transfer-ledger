@@ -1,11 +1,16 @@
 import type { BookRow, EntryView } from '../src/server/view.ts'
-import { showTime } from './api.ts'
+import { formatTime } from '../src/format.ts'
+
+const isZero = (amount: string) => /^-?0(\.0+)?$/.test(amount)
 
 const VERDICT: Record<BookRow['status'], (row: BookRow) => string> = {
   not_sent: () => 'Not sent yet',
   in_transit: (row) => `${row.difference} on the way`,
   match: () => 'Match',
-  off: (row) => (/^-?0(\.0+)?$/.test(row.difference) ? 'Being looked at' : `Off by ${row.difference.replace('-', '')}`),
+  off: (row) => {
+    if (!isZero(row.difference)) return `Off by ${row.difference.replace('-', '')}`
+    return isZero(row.northgateHolds) ? 'Only in total' : `${row.northgateHolds} left behind`
+  },
 }
 
 /** Both firms' books, mirrored around the column that says whether they agree. */
@@ -65,7 +70,7 @@ export function Entries({ entries }: { entries: EntryView[] }) {
                   {i === 0 && (
                     <td rowSpan={entry.postings.length}>
                       {entry.memo}
-                      <small>{showTime(entry.occurredAt)}{entry.breakId && `, approved fix for break ${entry.breakId}`}</small>
+                      <small>{formatTime(entry.occurredAt)}{entry.breakId && `, approved fix for break ${entry.breakId}`}</small>
                     </td>
                   )}
                   <td>{p.account}</td><td>{p.asset}</td>

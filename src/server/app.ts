@@ -82,7 +82,7 @@ export function createApp(pool: Pool, webFolder?: string) {
       : err instanceof FaultNotPossible ? 409
       : err.status ?? 500 // express.json sets a status for malformed bodies
     if (status >= 500) console.error(err)
-    res.status(status).json({ error: status >= 500 ? 'Something went wrong. Nothing was saved.' : err.message })
+    res.status(status).json({ error: status >= 500 ? 'Something went wrong on the server. Check where things stand before trying again.' : err.message })
   })
   return app
 }

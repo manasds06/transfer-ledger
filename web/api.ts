@@ -11,8 +11,3 @@ export async function api<T>(path: string, body?: object): Promise<T> {
   if (!res.ok || data === null) throw new Error(data?.error ?? 'The server is not answering. Check that it is running, then try again.')
   return data
 }
-
-const dateTime = new Intl.DateTimeFormat('en-CA', {
-  month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC',
-})
-export const showTime = (iso: string) => dateTime.format(new Date(iso))

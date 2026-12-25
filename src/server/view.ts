@@ -1,4 +1,5 @@
 import { ASSETS, formatAmount, type Asset } from '../assets.ts'
+import type { AuditAction } from '../audit.ts'
 import { inTx, type Pool } from '../db.ts'
 import { getBalances, type Account, type Broker, type EntryKind } from '../ledger/ledger.ts'
 import type { Explanation } from '../recon/explain.ts'
@@ -52,7 +53,7 @@ export type TransferView = {
   books: BookRow[]
   breaks: BreakView[]
   entries: EntryView[]
-  activity: { id: number; actor: string; action: string; detail: string; at: string }[]
+  activity: { id: number; actor: string; action: AuditAction; detail: string; at: string }[]
   simulation: {
     next: { type: MessageType; at: string } | null
     faults: { id: number; type: FaultType; status: 'waiting' | 'applied' }[]
@@ -60,12 +61,12 @@ export type TransferView = {
   }
 }
 
-export type TransferSummary = { id: number; customer: string; state: State; openBreaks: number }
+export type TransferSummary = { id: number; customer: string; state: State; unsolved: number }
 
 export async function listTransfers(pool: Pool): Promise<TransferSummary[]> {
   const { rows } = await pool.query(
     `SELECT id, customer_name AS customer, state,
-       (SELECT count(*)::int FROM breaks b WHERE b.transfer_id = t.id AND b.status = 'open') AS "openBreaks"
+       (SELECT count(*)::int FROM breaks b WHERE b.transfer_id = t.id AND b.status IN ('open', 'rejected')) AS "unsolved"
      FROM transfers t ORDER BY id DESC LIMIT 100`)
   return rows
 }
@@ -107,7 +108,7 @@ export async function viewTransfer(pool: Pool, id: number): Promise<TransferView
     const unsolved = breaks.rows.filter((b) => b.status === 'open' || b.status === 'rejected')
     return {
       id, customer: transfer.customer_name, state, now: transfer.sim_now, reached,
-      customerMessage: customerMessage(state, unsolved.length > 0),
+      customerMessage: customerMessage(state, unsolved.map((b) => b.type)),
       books: bookRows(await getBalances(tx, id), deliveriesSent, new Set(unsolved.map((b) => b.asset))),
       breaks: breaks.rows.map(({ asset: _asset, fix, ...b }) => ({
         ...b,
@@ -158,7 +159,11 @@ function bookRows(balances: Balances, deliveriesSent: boolean, broken: Set<Asset
 }
 
 /** What the customer would be told: plain, true, and with no internal terms. */
-export function customerMessage(state: State, hasBreaks: boolean): string {
+export function customerMessage(state: State, breakTypes: string[]): string {
+  const hasBreaks = breakTypes.length > 0
+  if (hasBreaks && breakTypes.every((type) => type === 'LATE_DIVIDEND')) {
+    return 'A dividend was paid to your old account at Northgate. We are moving it to Harbour, and you do not need to do anything.'
+  }
   switch (state) {
     case 'REQUESTED':
     case 'ACCEPTED':

@@ -3,15 +3,11 @@ import { ANALYSTS } from '../src/analysts.ts'
 import type { TransferSummary, TransferView } from '../src/server/view.ts'
 import type { DecisionResult } from '../src/recon/reconcile.ts'
 import type { FaultType } from '../src/transfer/faults.ts'
-import type { State } from '../src/transfer/stateMachine.ts'
-import { api, showTime } from './api.ts'
+import { formatTime, messageName, STATE_NAMES } from '../src/format.ts'
+import { STATES, type MessageType, type State } from '../src/transfer/stateMachine.ts'
+import { api } from './api.ts'
 import { Books, Entries } from './Books.tsx'
 import { Breaks, type Decide } from './Breaks.tsx'
-
-const STEPS: [State, string][] = [
-  ['REQUESTED', 'Requested'], ['ACCEPTED', 'Accepted'], ['LIST_CONFIRMED', 'List confirmed'],
-  ['DELIVERING', 'Delivering'], ['RECONCILING', 'Checking books'], ['COMPLETED', 'Completed'],
-]
 
 const FAULTS: [FaultType, string][] = [
   ['MISSING_POSITION', 'Lose a delivery'],
@@ -22,11 +18,20 @@ const FAULTS: [FaultType, string][] = [
 ]
 const BEFORE_DELIVERY: FaultType[] = ['MISSING_POSITION', 'WRONG_QUANTITY', 'STUCK_TRANSFER']
 
-const ACTION: Record<string, string> = {
-  transfer_created: 'Transfer created for', state_changed: 'State changed to',
-  message_ignored: 'Ignored a repeat of', message_postponed: 'Too early, put back in the queue:',
-  break_opened: 'Break found:', break_cleared: 'Break cleared.', break_approved: 'Fix approved:',
-  break_rejected: 'Fix rejected:', break_reopened: 'Break reopened:',
+function describe(line: TransferView['activity'][number]): string {
+  const { actor, detail } = line
+  const message = () => messageName(detail as MessageType)
+  switch (line.action) {
+    case 'transfer_created': return `Transfer requested for ${detail}`
+    case 'state_changed': return `Moved to ${STATE_NAMES[detail as State]}`
+    case 'message_ignored': return `Ignored a repeated ${message()}`
+    case 'message_postponed': return `Postponed a ${message()} that came too early`
+    case 'break_opened': return `Break found: ${detail}`
+    case 'break_cleared': return 'Break cleared because the books changed'
+    case 'break_approved': return `${actor} approved the fix for: ${detail}`
+    case 'break_rejected': return `${actor} rejected the fix for: ${detail}`
+    case 'break_reopened': return `${actor} reopened: ${detail}`
+  }
 }
 
 const idInUrl = () => Number(window.location.hash.slice(1)) || null
@@ -34,7 +39,7 @@ const idInUrl = () => Number(window.location.hash.slice(1)) || null
 export function App() {
   const [transfers, setTransfers] = useState<TransferSummary[]>([])
   const [view, setView] = useState<TransferView | null>(null)
-  const [actor, setActor] = useState(() => localStorage.getItem('actor') ?? ANALYSTS[0]!)
+  const [actor, setActor] = useState(() => sessionStorage.getItem('actor') ?? ANALYSTS[0]!)
   const [notice, setNotice] = useState<{ text: string; bad: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
   const working = useRef(false)   // set at once, unlike state, so a double click cannot slip through
@@ -81,6 +86,7 @@ export function App() {
       if (message) setNotice({ text: message, bad: false })
     } catch (err) {
       setNotice({ text: (err as Error).message, bad: true })
+      await refresh().catch(() => {}) // part of the work may have been done
     } finally {
       working.current = false
       setBusy(false)
@@ -98,13 +104,13 @@ export function App() {
         <label>Transfer
           <select value={view?.id ?? ''} onChange={(e) => { window.location.hash = e.target.value }}>
             {transfers.map((t) => (
-              <option key={t.id} value={t.id}>{t.id}: {t.customer}{t.openBreaks > 0 ? ` (${t.openBreaks} to resolve)` : ''}</option>
+              <option key={t.id} value={t.id}>{t.id}: {t.customer}{t.unsolved > 0 ? ` (${t.unsolved} to resolve)` : ''}</option>
             ))}
           </select>
         </label>
         <button disabled={busy} onClick={() => post('/transfers', {})}>New transfer</button>
         <label>Acting as
-          <select value={actor} onChange={(e) => { setActor(e.target.value); localStorage.setItem('actor', e.target.value) }}>
+          <select value={actor} onChange={(e) => { setActor(e.target.value); sessionStorage.setItem('actor', e.target.value) }}>
             {ANALYSTS.map((name) => <option key={name}>{name}</option>)}
           </select>
         </label>
@@ -127,9 +133,8 @@ export function App() {
               <ol>
                 {view.activity.map((line) => (
                   <li key={line.id}>
-                    <time>{showTime(line.at)}</time>
-                    <p>{ACTION[line.action]} {line.action === 'break_cleared' ? line.detail : stepName(line.detail)}
-                      {line.actor !== 'system' && <strong> {line.actor}</strong>}</p>
+                    <time>{formatTime(line.at)}</time>
+                    <p>{describe(line)}</p>
                   </li>
                 ))}
               </ol>
@@ -142,8 +147,6 @@ export function App() {
     </>
   )
 }
-
-const stepName = (detail: string) => STEPS.find(([state]) => state === detail)?.[1] ?? detail
 
 function outcomeMessage(result: DecisionResult | { outcome: 'reopened' }): string {
   switch (result.outcome) {
@@ -158,17 +161,17 @@ function outcomeMessage(result: DecisionResult | { outcome: 'reopened' }): strin
 }
 
 function Timeline({ view }: { view: TransferView }) {
-  const current = STEPS.findIndex(([state]) => state === view.state)
+  const current = STATES.indexOf(view.state)
   const troubled = view.breaks.some((b) => b.status === 'open' || b.status === 'rejected')
   return (
     <section className="timeline" aria-label="Progress">
       <h2>{view.customer}’s account, Northgate to Harbour</h2>
       <ol>
-        {STEPS.map(([state, name], i) => (
+        {STATES.map((state, i) => (
           <li key={state} aria-current={i === current ? 'step' : undefined}
             className={i < current || view.state === 'COMPLETED' ? 'done' : i === current ? (troubled ? 'trouble' : 'current') : ''}>
-            <strong>{name}</strong>
-            <span>{i <= current && view.reached[state] ? showTime(view.reached[state]) : ''}</span>
+            <strong>{STATE_NAMES[state]}</strong>
+            <span>{i <= current && view.reached[state] ? formatTime(view.reached[state]) : ''}</span>
           </li>
         ))}
       </ol>
@@ -186,8 +189,8 @@ function Simulation({ view, busy, post }: {
   return (
     <section className="simulation" aria-labelledby="sim-title">
       <div>
-        <h2 id="sim-title">Simulation: {showTime(view.now)}</h2>
-        <p>{next ? `Next message: ${next.type}, ${showTime(next.at)}` : 'No messages on the way'}</p>
+        <h2 id="sim-title">Simulation: {formatTime(view.now)}</h2>
+        <p>{next ? `Next message: ${messageName(next.type)}, ${formatTime(next.at)}` : 'No messages on the way'}</p>
         <div className="buttons">
           <button className="primary" disabled={busy} onClick={() => clock('attention')}>Run until something happens</button>
           <button disabled={busy} onClick={() => clock('next_message')}>{next ? 'Next message' : 'Next day'}</button>

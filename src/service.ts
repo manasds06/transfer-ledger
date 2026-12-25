@@ -25,12 +25,17 @@ export async function nextMessage(pool: Pool, transferId: number, network = stea
 
 /** Runs until a person is needed or there is nothing left to happen. */
 export async function runUntilAttention(pool: Pool, transferId: number, network?: Network) {
+  const unsolvedBreaks = async (): Promise<number[]> => (await pool.query(
+    `SELECT id FROM breaks WHERE transfer_id = $1 AND status IN ('open', 'rejected')`, [transferId]))
+    .rows.map((row) => row.id)
+
+  const before = new Set(await unsolvedBreaks())
   for (let step = 0; step < 60; step++) {
     await passTime(pool, transferId, 6, network)
-    const open = await pool.query(
-      `SELECT 1 FROM breaks WHERE transfer_id = $1 AND status IN ('open', 'rejected') LIMIT 1`, [transferId])
-    if (open.rowCount) return
+    const unsolved = await unsolvedBreaks()
+    if (unsolved.some((id) => !before.has(id))) return
     const { state } = await readClock(pool, transferId)
-    if (state === 'COMPLETED' && !(await nextArrival(pool, transferId))) return
+    const waitingForPerson = unsolved.length > 0
+    if ((state === 'COMPLETED' || waitingForPerson) && !(await nextArrival(pool, transferId))) return
   }
 }

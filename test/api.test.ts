@@ -2,7 +2,7 @@ import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../src/server/app.ts'
-import type { TransferView } from '../src/server/view.ts'
+import { customerMessage, type TransferView } from '../src/server/view.ts'
 import { expectMoved, newTransfer, useTestDatabase } from './helpers.ts'
 
 const db = useTestDatabase()
@@ -70,4 +70,10 @@ describe('the api', () => {
     const late = await post(`/transfers/${id}/faults`, { type: 'MISSING_POSITION' })
     expect(late).toEqual({ status: 409, body: { error: 'Too late: everything has already been sent' } })
   })
+})
+
+it('tells the customer about a late dividend without calling it a mismatch', () => {
+  expect(customerMessage('RECONCILING', ['LATE_DIVIDEND'])).toMatch(/dividend was paid to your old account/)
+  expect(customerMessage('RECONCILING', ['LATE_DIVIDEND', 'WRONG_QUANTITY'])).toMatch(/does not match/)
+  expect(customerMessage('ACCEPTED', ['STUCK_TRANSFER'])).toMatch(/longer than usual/)
 })

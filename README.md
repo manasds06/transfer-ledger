@@ -1,5 +1,73 @@
-# transfer-ledger
+# Transfer Ledger
 
-A double-entry ledger that simulates moving an investment account between two brokerages, detects when the books stop matching, explains why, and proposes a fix for a person to approve.
+When a customer moves an investment account from one brokerage to another, the two firms' books can end up disagreeing: a delivery is lost, a message is booked twice, a dividend lands in the old account. Transfer Ledger simulates that move with a double-entry ledger, finds out when and why the books stop matching, and proposes a correction that a person has to approve.
 
-Status: just started. All brokerages, accounts and data are simulated.
+![A transfer with a wrong quantity found, its evidence, and the proposed fix](docs/screenshot.png)
+
+Everything is simulated. Northgate and Harbour are invented brokerages, the customers, securities and amounts are made up, and the project is not connected to or based on any real firm.
+
+## Run it
+
+You need Node 24 or newer, and Docker.
+
+```sh
+npm install
+npm run db:up      # Postgres in a container, on port 55432
+npm run build
+npm start          # http://localhost:4310
+```
+
+Then try this:
+
+1. Press **Garble a quantity**, then **Run until something happens**.
+2. Read the break and its proposed fix, then approve it.
+3. Watch the books agree again and the transfer complete. The original wrong entry is still there, under **All ledger entries**, next to its reversal.
+
+`npm run db:down` stops the database. To use your own Postgres instead, set `DATABASE_URL` to a user who may create databases and roles.
+
+## How well it works
+
+`npm run eval` plays 1,200 seeded transfers through the real code and database: 300 without faults, 500 with one and 400 with two or three.
+
+| Measure | Result |
+|---|---|
+| Faults noticed | 97.2% (1457 of 1499) |
+| Faults given the right cause | 95.8% (1436 of 1499) |
+| Fault-free transfers with a false alarm | 4.7% (14 of 300) |
+| Books exactly right after approving the fixes | 100% (1200 of 1200) |
+
+The misses are mostly pairs of faults that cancel each other out. The false alarms come mainly from messages that are slower than the detector allows for. [The full report](docs/evaluation.md) breaks this down and lists seeds to replay. These numbers describe this simulation, not real transfers.
+
+## How it works
+
+- **Ledger.** Amounts are integers, every entry balances per asset, and nothing is ever edited. Corrections are new entries. Postgres enforces all of this as well as the code: see [`db/schema.sql`](db/schema.sql).
+- **Transfer.** An explicit state machine driven by messages. Repeated, reordered and delayed messages are safe, and so is stopping the server halfway.
+- **Detection.** A pure function that compares the two sets of books. It reads through a database role that has no access to the injected faults.
+- **Approval.** No correction can exist without an approval record. Approving checks the books again first, so double clicks, two approvers and late messages cannot post a fix twice.
+
+[The design note](docs/design.md) explains the choices and what was left out.
+
+| Folder | What is in it |
+|---|---|
+| `src/ledger` | posting and reversing entries |
+| `src/transfer` | state machine, message handlers, simulated network, faults |
+| `src/recon` | detection, fixes, explanations, approval |
+| `src/eval` | scenario generator and scoring |
+| `src/server`, `web` | API and screen |
+
+## Check it
+
+```sh
+npm run typecheck
+npm test           # needs the database running
+npm run eval       # about a minute
+npm run eval -- --seed 393
+```
+
+The tests include property-based checks of the ledger rules, and run against real Postgres in throwaway databases.
+
+## Limits
+
+- There is no sign-in. "Acting as" is a menu, so the audit trail is only as honest as the person using it.
+- Both firms' books sit in one database, and Northgate's record of what it sent is assumed to be right.
+- One kind of transfer only: the whole account, one currency, no rejections, no cost basis.

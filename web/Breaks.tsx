@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { BreakView } from '../src/server/view.ts'
-import { showTime } from './api.ts'
+import { formatTime, messageName } from '../src/format.ts'
 
 const TYPE: Record<BreakView['type'], string> = {
   MISSING_POSITION: 'Missing position',
@@ -44,7 +44,7 @@ function OpenBreak({ item, actor, busy, decide }: { item: BreakView } & Omit<Pro
     <article className="break">
       <header>
         <h3>{explanation.title}</h3>
-        <p>{TYPE[item.type]}, found {showTime(item.detectedAt)}</p>
+        <p>{TYPE[item.type]}, found {formatTime(item.detectedAt)}</p>
       </header>
       <div className="why">
         <p>{explanation.reason}</p>
@@ -54,7 +54,7 @@ function OpenBreak({ item, actor, busy, decide }: { item: BreakView } & Omit<Pro
         <h4>{fix ? 'Proposed fix' : 'No automatic fix'}</h4>
         {!fix && <p>Someone has to find the cause. This closes by itself once the books agree.</p>}
         {fix?.kind === 'resend' && (
-          <p>Send {fix.message} again with its original id. If the first copy turns up later, it will be ignored.</p>
+          <p>Send the {messageName(fix.message)} again with its original id. If the first copy turns up later, it will be ignored.</p>
         )}
         {fix?.kind === 'post' && (
           <table>
