@@ -1,0 +1,161 @@
+import { createHash } from 'node:crypto'
+import { audit } from '../audit.ts'
+import { inTx, type Pool, type Tx } from '../db.ts'
+import { move, postEntry, reverseEntry } from '../ledger/ledger.ts'
+import { resend, steadyNetwork, type Network } from '../transfer/simulator.ts'
+import { lockTransfer, NotFound, setState, type Transfer } from '../transfer/transfers.ts'
+import { detect, type BookEntry, type Finding, type ReconInput } from './detect.ts'
+import { explain } from './explain.ts'
+import { proposeFix, type Fix } from './fix.ts'
+
+export const toJson = (value: unknown) =>
+  JSON.stringify(value, (_key, v) => (typeof v === 'bigint' ? v.toString() : v))
+
+/** Identifies a break by its facts and its fix. If either changes, it is a different break. */
+const fingerprint = (finding: Finding, fix: Fix | null) =>
+  createHash('sha256').update(toJson([finding, fix])).digest('hex')
+
+/** Reads the books as the `reconciler` role, which cannot see faults, the wire or the outbox. */
+export async function loadReconInput(tx: Tx, transferId: number): Promise<ReconInput> {
+  await tx.query('SET LOCAL ROLE reconciler')
+  const transfer = await tx.query('SELECT state, waiting_since, sim_now FROM transfers WHERE id = $1', [transferId])
+  const entries = await tx.query<Omit<BookEntry, 'postings'>>(
+    `SELECT id, broker, kind, occurred_at AS "occurredAt", reverses_id AS "reversesId"
+     FROM entries WHERE transfer_id = $1 ORDER BY id`, [transferId])
+  const postings = await tx.query<BookEntry['postings'][number] & { entry_id: number }>(
+    `SELECT entry_id, account, asset, amount FROM postings
+     WHERE entry_id IN (SELECT id FROM entries WHERE transfer_id = $1)`, [transferId])
+  await tx.query('RESET ROLE')
+
+  const { state, waiting_since, sim_now } = transfer.rows[0]
+  const byEntry = Map.groupBy(postings.rows, (p) => p.entry_id)
+  return {
+    state, waitingSince: waiting_since, now: sim_now,
+    entries: entries.rows.map((e) => ({ ...e, postings: byEntry.get(e.id) ?? [] })),
+  }
+}
+
+/** Runs detection and brings the list of breaks up to date. The transfer must be locked. */
+async function reconcile(tx: Tx, transfer: Transfer) {
+  const { findings, settled } = detect(await loadReconInput(tx, transfer.id))
+  const found = new Map(findings.map((finding) => {
+    const fix = proposeFix(finding)
+    return [fingerprint(finding, fix), { finding, fix }]
+  }))
+
+  const known = await tx.query<{ id: number; fingerprint: string }>(
+    `SELECT id, fingerprint FROM breaks WHERE transfer_id = $1 AND status IN ('open', 'rejected')`, [transfer.id])
+  for (const { id, fingerprint: print } of known.rows) {
+    if (found.delete(print)) continue // still there, nothing to change
+    await tx.query(`UPDATE breaks SET status = 'cleared' WHERE id = $1`, [id])
+    await audit(tx, transfer, {
+      actor: 'system', action: 'break_cleared', breakId: id, detail: 'The books changed and this no longer applies',
+    })
+  }
+
+  for (const [print, { finding, fix }] of found) {
+    const explanation = explain(finding)
+    const { rows } = await tx.query(
+      `INSERT INTO breaks (transfer_id, type, asset, fingerprint, explanation, fix, detected_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+      [transfer.id, finding.type, finding.asset, print, explanation, fix && toJson(fix), transfer.sim_now])
+    await audit(tx, transfer, {
+      actor: 'system', action: 'break_opened', breakId: rows[0].id, detail: explanation.title,
+    })
+  }
+
+  if (transfer.state === 'RECONCILING' && settled && findings.length === 0) await setState(tx, transfer, 'COMPLETED')
+  if (transfer.state === 'COMPLETED' && findings.length > 0) await setState(tx, transfer, 'RECONCILING')
+}
+
+export async function reconcileTransfer(pool: Pool, transferId: number) {
+  await inTx(pool, async (tx) => reconcile(tx, await lockTransfer(tx, transferId)))
+}
+
+export type DecisionResult =
+  | { outcome: 'approved' | 'rejected' }
+  | { outcome: 'already_decided'; status: 'fixed' | 'rejected'; by: string }
+  | { outcome: 'out_of_date' }  // the books changed since this break was shown
+  | { outcome: 'no_fix' }       // there is nothing to approve
+
+type BreakRow = { id: number; transfer_id: number; status: string; fingerprint: string; title: string }
+
+/** Locks the transfer, brings its breaks up to date, then reads the break. */
+async function openForDecision(tx: Tx, breakId: number) {
+  const found = await tx.query('SELECT transfer_id FROM breaks WHERE id = $1', [breakId])
+  if (!found.rows[0]) throw new NotFound(`There is no break ${breakId}`)
+  const transfer = await lockTransfer(tx, found.rows[0].transfer_id)
+  await reconcile(tx, transfer)
+  const { rows } = await tx.query<BreakRow>(
+    `SELECT id, transfer_id, status, fingerprint, explanation->>'title' AS title FROM breaks WHERE id = $1`, [breakId])
+  return { transfer, row: rows[0]! }
+}
+
+async function notOpen(tx: Tx, row: BreakRow): Promise<DecisionResult> {
+  if (row.status === 'cleared') return { outcome: 'out_of_date' }
+  const { rows } = await tx.query(
+    `SELECT actor FROM audit_log WHERE break_id = $1 AND action IN ('break_approved', 'break_rejected')
+     ORDER BY id DESC LIMIT 1`, [row.id])
+  return { outcome: 'already_decided', status: row.status as 'fixed' | 'rejected', by: rows[0].actor }
+}
+
+/**
+ * Posts the fix for a break. The transfer is locked and detection runs again first, so a
+ * double click, a second approver or a late message can never post it twice or post a stale fix.
+ */
+export async function approveBreak(
+  pool: Pool, breakId: number, actor: string, network: Network = steadyNetwork,
+): Promise<DecisionResult> {
+  return inTx(pool, async (tx) => {
+    const { transfer, row } = await openForDecision(tx, breakId)
+    if (row.status !== 'open') return notOpen(tx, row)
+
+    const { findings } = detect(await loadReconInput(tx, transfer.id))
+    const fix = findings.map((finding) => ({ finding, fix: proposeFix(finding) }))
+      .find((x) => fingerprint(x.finding, x.fix) === row.fingerprint)?.fix
+    if (!fix) return { outcome: 'no_fix' }
+
+    await tx.query('INSERT INTO approvals (break_id, approved_by) VALUES ($1, $2)', [breakId, actor])
+    if (fix.kind === 'resend') {
+      await resend(tx, transfer, fix.message)
+    } else {
+      for (const step of fix.steps) {
+        const details = { memo: step.memo, occurredAt: transfer.sim_now, approvalId: breakId }
+        if (step.reversesId !== null) await reverseEntry(tx, step.reversesId, details)
+        else {
+          await postEntry(tx, {
+            ...details, transferId: transfer.id, broker: step.broker, kind: 'correction',
+            postings: move(step.asset, step.amount, step.debit, step.credit),
+          })
+        }
+      }
+    }
+    await tx.query(`UPDATE breaks SET status = 'fixed' WHERE id = $1`, [breakId])
+    await audit(tx, transfer, { actor, action: 'break_approved', breakId, detail: row.title })
+    await reconcile(tx, transfer)
+    return { outcome: 'approved' }
+  })
+}
+
+/** Declines the proposed fix. The books still disagree, so the transfer cannot complete. */
+export async function rejectBreak(
+  pool: Pool, breakId: number, actor: string, reason: string,
+): Promise<DecisionResult> {
+  return inTx(pool, async (tx) => {
+    const { transfer, row } = await openForDecision(tx, breakId)
+    if (row.status !== 'open') return notOpen(tx, row)
+    await tx.query(`UPDATE breaks SET status = 'rejected' WHERE id = $1`, [breakId])
+    await audit(tx, transfer, { actor, action: 'break_rejected', breakId, detail: `${row.title}. Reason: ${reason}` })
+    return { outcome: 'rejected' }
+  })
+}
+
+/** Puts a rejected break back in front of the analysts. Does nothing if it is not rejected. */
+export async function reopenBreak(pool: Pool, breakId: number, actor: string) {
+  await inTx(pool, async (tx) => {
+    const { transfer, row } = await openForDecision(tx, breakId)
+    if (row.status !== 'rejected') return
+    await tx.query(`UPDATE breaks SET status = 'open' WHERE id = $1`, [breakId])
+    await audit(tx, transfer, { actor, action: 'break_reopened', breakId, detail: row.title })
+  })
+}

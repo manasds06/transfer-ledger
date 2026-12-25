@@ -1,0 +1,37 @@
+{
+  "name": "transfer-ledger",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "db:up": "docker start transfer-ledger-db || docker run -d --name transfer-ledger-db -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=ledger -v transfer-ledger-data:/var/lib/postgresql/data postgres:17-alpine",
+    "db:down": "docker stop transfer-ledger-db",
+    "build": "vite build",
+    "start": "node src/server/main.ts",
+    "dev": "vite",
+    "typecheck": "tsc",
+    "test": "vitest run",
+    "eval": "node src/eval/run.ts"
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "pg": "^8.23.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "fast-check": "^5.0.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}
