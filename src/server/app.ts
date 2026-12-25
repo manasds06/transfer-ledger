@@ -1,0 +1,88 @@
+import express, { type NextFunction, type Request, type Response } from 'express'
+import { ANALYSTS } from '../analysts.ts'
+import type { Pool } from '../db.ts'
+import { createDemoTransfer } from '../demo.ts'
+import { approveBreak, rejectBreak, reopenBreak } from '../recon/reconcile.ts'
+import { nextMessage, passTime, runUntilAttention } from '../service.ts'
+import { FaultNotPossible, type FaultType } from '../transfer/faults.ts'
+import { injectDemoFault } from '../transfer/simulator.ts'
+import { NotFound } from '../transfer/transfers.ts'
+import { listTransfers, viewTransfer } from './view.ts'
+
+class BadRequest extends Error {}
+
+const FAULTS: FaultType[] =
+  ['MISSING_POSITION', 'DUPLICATE_MESSAGE', 'WRONG_QUANTITY', 'LATE_DIVIDEND', 'STUCK_TRANSFER']
+
+function idOf(req: Request): number {
+  const id = Number(req.params.id)
+  if (!Number.isInteger(id) || id < 1 || id > 2_147_483_647) throw new BadRequest('That id is not valid')
+  return id
+}
+
+function oneOf<T extends string>(value: unknown, allowed: readonly T[], what: string): T {
+  if (!allowed.includes(value as T)) throw new BadRequest(`${what} must be one of: ${allowed.join(', ')}`)
+  return value as T
+}
+
+export function createApp(pool: Pool, webFolder?: string) {
+  const app = express()
+  app.disable('x-powered-by')
+  app.use(express.json({ limit: '10kb' }))
+  // Requiring JSON means another website cannot post here from the user's browser.
+  app.use('/api', (req, _res, next) => {
+    if (req.method !== 'GET' && !req.is('application/json')) throw new BadRequest('Send JSON')
+    next()
+  })
+
+  app.get('/api/transfers', async (_req, res) => { res.json(await listTransfers(pool)) })
+
+  app.post('/api/transfers', async (_req, res) => {
+    res.status(201).json(await viewTransfer(pool, await createDemoTransfer(pool)))
+  })
+
+  app.get('/api/transfers/:id', async (req, res) => { res.json(await viewTransfer(pool, idOf(req))) })
+
+  app.post('/api/transfers/:id/clock', async (req, res) => {
+    const id = idOf(req)
+    const to = oneOf(req.body.to, ['next_message', 'next_day', 'attention'], 'to')
+    if (to === 'next_message') await nextMessage(pool, id)
+    else if (to === 'next_day') await passTime(pool, id, 24)
+    else await runUntilAttention(pool, id)
+    res.json(await viewTransfer(pool, id))
+  })
+
+  app.post('/api/transfers/:id/faults', async (req, res) => {
+    const id = idOf(req)
+    await injectDemoFault(pool, id, oneOf(req.body.type, FAULTS, 'type'))
+    res.json(await viewTransfer(pool, id))
+  })
+
+  app.post('/api/breaks/:id/decision', async (req, res) => {
+    const id = idOf(req)
+    const actor = oneOf(req.body.actor, ANALYSTS, 'actor')
+    const decision = oneOf(req.body.decision, ['approve', 'reject', 'reopen'], 'decision')
+    if (decision === 'approve') res.json(await approveBreak(pool, id, actor))
+    else if (decision === 'reject') {
+      const reason = typeof req.body.reason === 'string' ? req.body.reason.trim() : ''
+      if (!reason || reason.length > 500) throw new BadRequest('Give a reason of up to 500 characters')
+      res.json(await rejectBreak(pool, id, actor, reason))
+    } else {
+      await reopenBreak(pool, id, actor)
+      res.json({ outcome: 'reopened' })
+    }
+  })
+
+  app.use('/api', () => { throw new NotFound('There is nothing at this address') })
+  if (webFolder) app.use(express.static(webFolder))
+
+  app.use((err: Error & { status?: number }, _req: Request, res: Response, _next: NextFunction) => {
+    const status = err instanceof NotFound ? 404
+      : err instanceof BadRequest ? 400
+      : err instanceof FaultNotPossible ? 409
+      : err.status ?? 500 // express.json sets a status for malformed bodies
+    if (status >= 500) console.error(err)
+    res.status(status).json({ error: status >= 500 ? 'Something went wrong. Nothing was saved.' : err.message })
+  })
+  return app
+}
