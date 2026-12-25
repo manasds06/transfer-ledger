@@ -1,5 +1,8 @@
 import { useState } from 'react'
+import type { Explanation } from '../src/recon/explain.ts'
+import type { Wording } from '../src/recon/reword.ts'
 import type { BreakView } from '../src/server/view.ts'
+import { api } from './api.ts'
 import { formatTime, messageName } from '../src/format.ts'
 
 const TYPE: Record<BreakView['type'], string> = {
@@ -13,7 +16,7 @@ const TYPE: Record<BreakView['type'], string> = {
 const FIRM = { northgate: 'Northgate', harbour: 'Harbour' }
 
 export type Decide = (breakId: number, decision: 'approve' | 'reject' | 'reopen', reason?: string) => void
-type Props = { breaks: BreakView[]; actor: string; busy: boolean; decide: Decide }
+type Props = { breaks: BreakView[]; actor: string; busy: boolean; decide: Decide; aiWording: boolean }
 
 export function Breaks({ breaks, ...rest }: Props) {
   const unsolved = breaks.filter((b) => b.status === 'open' || b.status === 'rejected')
@@ -36,7 +39,7 @@ export function Breaks({ breaks, ...rest }: Props) {
   )
 }
 
-function OpenBreak({ item, actor, busy, decide }: { item: BreakView } & Omit<Props, 'breaks'>) {
+function OpenBreak({ item, actor, busy, decide, aiWording }: { item: BreakView } & Omit<Props, 'breaks'>) {
   const [reason, setReason] = useState<string | null>(null) // null until Reject is pressed
   const { explanation, fix } = item
   const rejected = item.status === 'rejected'
@@ -47,7 +50,7 @@ function OpenBreak({ item, actor, busy, decide }: { item: BreakView } & Omit<Pro
         <p>{TYPE[item.type]}, found {formatTime(item.detectedAt)}</p>
       </header>
       <div className="why">
-        <p>{explanation.reason}</p>
+        <Reason breakId={item.id} explanation={explanation} aiWording={aiWording} />
         <ul>{explanation.evidence.map((line) => <li key={line}>{line}</li>)}</ul>
       </div>
       <div className="fix">
@@ -91,5 +94,34 @@ function OpenBreak({ item, actor, busy, decide }: { item: BreakView } & Omit<Pro
         )}
       </div>
     </article>
+  )
+}
+
+/** The standard reason. If AI wording is on, a person can ask for simpler words and switch back. */
+function Reason({ breakId, explanation, aiWording }: { breakId: number; explanation: Explanation; aiWording: boolean }) {
+  const [wording, setWording] = useState<Wording | 'asking' | null>(null)
+  const reworded = wording !== null && wording !== 'asking' && wording.source === 'ai' ? wording : null
+
+  async function ask() {
+    setWording('asking')
+    const standard: Wording = { source: 'template', text: explanation.reason }
+    setWording(await api<Wording>(`/breaks/${breakId}/wording`, {}).catch(() => standard))
+  }
+
+  return (
+    <div aria-live="polite">
+      <p>{reworded?.text ?? explanation.reason}</p>
+      {aiWording && (
+        <p className="wording">
+          {reworded ? 'Reworded by AI. The evidence below comes from the books.'
+            : wording !== null && wording !== 'asking' ? 'Simpler words are not available right now. This is the standard text.' : ''}
+          {reworded
+            ? <button onClick={() => setWording(null)}>Show the standard text</button>
+            : <button disabled={wording === 'asking'} onClick={() => void ask()}>
+                {wording === 'asking' ? 'Rewording' : 'Say it in simpler words'}
+              </button>}
+        </p>
+      )}
+    </div>
   )
 }
