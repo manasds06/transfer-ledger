@@ -3,6 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { openDatabase, type Pool } from '../db.ts'
 import { createDemoTransfer } from '../demo.ts'
+import { createReworder } from '../recon/reword.ts'
 import { createApp } from './app.ts'
 import { listTransfers } from './view.ts'
 
@@ -26,7 +27,8 @@ if ((await listTransfers(pool)).length === 0) await createDemoTransfer(pool)
 
 const webFolder = fileURLToPath(new URL('../../dist', import.meta.url))
 if (!existsSync(webFolder)) console.log('The screen is not built yet. Run: npm run build')
-createApp(pool, webFolder).listen(PORT, '127.0.0.1', (err) => {
+const reword = process.env.AI_WORDING === 'on' ? createReworder() : undefined
+createApp(pool, { webFolder, reword }).listen(PORT, '127.0.0.1', (err) => {
   if (err) throw err
-  console.log(`Transfer Ledger is at http://localhost:${PORT}`)
+  console.log(`Transfer Ledger is at http://localhost:${PORT}${reword ? ', with AI wording on' : ''}`)
 })

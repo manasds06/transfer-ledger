@@ -42,6 +42,7 @@ export function App() {
   const [actor, setActor] = useState(() => sessionStorage.getItem('actor') ?? ANALYSTS[0]!)
   const [notice, setNotice] = useState<{ text: string; bad: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
+  const [aiWording, setAiWording] = useState(false)
   const working = useRef(false)   // set at once, unlike state, so a double click cannot slip through
   const changes = useRef(0)       // lets a slow background refresh notice that it is out of date
 
@@ -72,6 +73,10 @@ export function App() {
     window.addEventListener('hashchange', onHash)
     return () => { clearInterval(timer); window.removeEventListener('hashchange', onHash) }
   }, [refresh])
+
+  useEffect(() => {
+    api<{ aiWording: boolean }>('/settings').then((s) => setAiWording(s.aiWording), () => {}) // optional, so stay quiet
+  }, [])
 
   async function run(action: () => Promise<string | void>) {
     if (working.current) return
@@ -124,7 +129,7 @@ export function App() {
           <Simulation view={view} busy={busy} post={post} />
           <div className="columns">
             <div>
-              <Breaks key={view.id} breaks={view.breaks} actor={actor} busy={busy} decide={decide} />
+              <Breaks key={view.id} breaks={view.breaks} actor={actor} busy={busy} decide={decide} aiWording={aiWording} />
               <Books rows={view.books} />
               <Entries entries={view.entries} />
             </div>

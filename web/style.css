@@ -71,6 +71,8 @@ button.primary:hover:enabled { background: #2c3a48; }
 .break header p { color: var(--trouble); font-size: 13.5px; }
 .why ul { margin-top: 10px; font-size: 13.5px; color: var(--soft); }
 .why li { padding: 5px 0; border-top: 1px solid var(--line); }
+.wording { color: var(--soft); font-size: 13px; margin-top: 4px; }
+.wording button { display: block; border: 0; padding: 2px 0; background: none; text-decoration: underline; }
 .fix table { margin-top: 4px; font-size: 13.5px; }
 .actions { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 14px; }
 .actions label { flex: 1 1 100%; font-size: 13.5px; }

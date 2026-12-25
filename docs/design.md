@@ -96,4 +96,18 @@ Lots are only compared 24 hours after sending, so that normal delays are not rep
 | Node runs the TypeScript directly | No server build step. |
 | Plain SQL through `pg`, no ORM | The constraints are the point, so they should be visible. |
 
-Left out: sign-in, partial or rejected transfers, cost basis, currency conversion, trade settlement, and AI wording of explanations.
+Left out: sign-in, partial or rejected transfers, cost basis, currency conversion and trade settlement.
+
+## Optional AI wording
+
+By default every explanation comes from a template in `src/recon/explain.ts`. With `AI_WORDING=on`, an open break also has a **Say it in simpler words** button, which asks Claude to reword the reason (`src/recon/reword.ts`).
+
+By then the code has already found and classified the break and proposed the fix. The model gets only the finished explanation: title, reason and evidence. It has no tools and no database access, and its text is never stored, so it cannot match, classify or post anything.
+
+The template stays if the call fails, takes over 20 seconds or is refused, or if the text:
+
+- is empty, or longer than 500 characters
+- contains a number or security that is not in the facts
+- drops the doubt from a reason that says "probably" or "unknown"
+
+These checks cannot prove that the meaning is unchanged. For example, they would not notice the two firms' names being swapped. That is why the text is labelled as AI, the original evidence and fix stay beside it, and one click brings the standard text back.

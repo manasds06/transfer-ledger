@@ -3,6 +3,7 @@ import { ANALYSTS } from '../analysts.ts'
 import type { Pool } from '../db.ts'
 import { createDemoTransfer } from '../demo.ts'
 import { approveBreak, rejectBreak, reopenBreak } from '../recon/reconcile.ts'
+import type { Reworder } from '../recon/reword.ts'
 import { nextMessage, passTime, runUntilAttention } from '../service.ts'
 import { FaultNotPossible, type FaultType } from '../transfer/faults.ts'
 import { injectDemoFault } from '../transfer/simulator.ts'
@@ -25,7 +26,8 @@ function oneOf<T extends string>(value: unknown, allowed: readonly T[], what: st
   return value as T
 }
 
-export function createApp(pool: Pool, webFolder?: string) {
+export function createApp(pool: Pool, options: { webFolder?: string; reword?: Reworder } = {}) {
+  const { webFolder, reword } = options
   const app = express()
   app.disable('x-powered-by')
   app.use(express.json({ limit: '10kb' }))
@@ -34,6 +36,8 @@ export function createApp(pool: Pool, webFolder?: string) {
     if (req.method !== 'GET' && !req.is('application/json')) throw new BadRequest('Send JSON')
     next()
   })
+
+  app.get('/api/settings', (_req, res) => { res.json({ aiWording: reword !== undefined }) })
 
   app.get('/api/transfers', async (_req, res) => { res.json(await listTransfers(pool)) })
 
@@ -71,6 +75,15 @@ export function createApp(pool: Pool, webFolder?: string) {
       await reopenBreak(pool, id, actor)
       res.json({ outcome: 'reopened' })
     }
+  })
+
+  // Changes nothing: it reads the stored explanation and returns other words for it.
+  app.post('/api/breaks/:id/wording', async (req, res) => {
+    const id = idOf(req)
+    const { rows } = await pool.query('SELECT explanation FROM breaks WHERE id = $1', [id])
+    if (!rows[0]) throw new NotFound(`There is no break ${id}`)
+    const { explanation } = rows[0]
+    res.json(reword ? await reword(id, explanation) : { source: 'template', text: explanation.reason })
   })
 
   app.use('/api', () => { throw new NotFound('There is nothing at this address') })

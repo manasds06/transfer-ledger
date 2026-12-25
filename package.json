@@ -10,13 +10,14 @@
     "db:up": "docker start transfer-ledger-db || docker run -d --name transfer-ledger-db -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=ledger -v transfer-ledger-data:/var/lib/postgresql/data postgres:17-alpine",
     "db:down": "docker stop transfer-ledger-db",
     "build": "vite build",
-    "start": "node src/server/main.ts",
+    "start": "node --env-file-if-exists=.env src/server/main.ts",
     "dev": "vite",
     "typecheck": "tsc",
     "test": "vitest run",
     "eval": "node src/eval/run.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
     "express": "^5.3.0",
     "pg": "^8.23.1",
     "react": "^19.3.1",

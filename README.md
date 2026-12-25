@@ -25,6 +25,18 @@ Then try this:
 
 `npm run db:down` stops the database. To use your own Postgres instead, set `DATABASE_URL` to a user who may create databases and roles.
 
+### Optional: AI wording
+
+Explanations come from plain templates. If you like, Claude can put one into simpler words when you ask. It never finds, classifies or fixes a break, and if it is unavailable or its text fails a check, you keep the standard wording.
+
+```sh
+cp .env.example .env
+ant auth login     # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+npm start
+```
+
+Each request sends that one (made-up) explanation to the Claude API and is billed to your account.
+
 ## How well it works
 
 `npm run eval` plays 1,200 seeded transfers through the real code and database: 300 without faults, 500 with one and 400 with two or three.
