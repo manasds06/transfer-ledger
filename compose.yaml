@@ -1,0 +1,21 @@
+# docker compose up --build, then open http://localhost:4310
+name: transfer-ledger-demo
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: ledger # local demo only: this port is not published
+    volumes: [data:/var/lib/postgresql/data]
+    healthcheck:
+      test: pg_isready -U postgres
+      interval: 2s
+      retries: 20
+  app:
+    build: .
+    environment:
+      DATABASE_URL: postgres://postgres:ledger@db:5432/postgres
+    ports: ['127.0.0.1:${PORT:-4310}:4310']
+    depends_on:
+      db: { condition: service_healthy }
+volumes:
+  data:

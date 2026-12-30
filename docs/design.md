@@ -31,7 +31,7 @@ So there are two simple questions to ask once a move is finished. **Do the two c
 
 ### Rules the database enforces
 
-The code checks these too, but `db/schema.sql` is the backstop:
+The code checks these too, but the triggers and constraints in `db/migrations` are the backstop:
 
 | Rule | How |
 |---|---|
@@ -43,8 +43,10 @@ The code checks these too, but `db/schema.sql` is the backstop:
 | A message is booked at most once | unique constraint on the message id |
 | No correction without an approval | corrections must reference a row in `approvals` |
 | A break is approved at most once | `approvals` has the break id as its primary key |
+| A large correction needs two different people | trigger on `approvals` that counts sign-offs; one person counts once |
+| Nobody can lower the number of people needed, or change the fix | trigger on `breaks` |
 
-A database superuser could still disable a trigger. These rules stop bugs, not a hostile administrator.
+A database superuser could still disable a trigger. These rules stop bugs. The record chain below is for the hostile case.
 
 ## The transfer
 
@@ -85,6 +87,38 @@ Lots are only compared 24 hours after sending, so that normal delays are not rep
 
 **Approval.** Approving locks the transfer, runs detection again, and posts only if the same break with the same fix is still there. If a delayed message has since arrived, nothing is posted. Two people approving at once is therefore safe: the second is told who got there first.
 
+### Two people for large corrections
+
+A break is worth the money out of place: the lot that is missing or extra, or the difference if a quantity was wrong. Prices are fixed and made up. From $5,000 up, two people must approve before anything is posted.
+
+- The first approval is recorded and posts nothing. The same person cannot give the second.
+- Either person can reject. If the break is reopened, earlier approvals no longer count, because they were given before the objection.
+- Resending a lost message posts nothing, so one person is enough.
+
+### Tamper-evident records
+
+`record_chain` holds one row for each ledger entry and audit line of a transfer. Its hash covers the record's content and the hash before it, so a change to any record breaks its link. `verify_chain` recomputes everything and names the first record that does not fit. The tests switch the triggers off, as an administrator could, then edit, delete and insert records, and check that each is noticed.
+
+There is one chain per transfer, because changes to one transfer already happen one at a time. A single global chain would make every transfer wait for every other. What it cannot catch is someone who removes the newest records with their links, or rebuilds the chain from the point they changed. The usual answer is to copy the last hash somewhere the administrator cannot reach. The screen shows it as the "seal", but nothing here stores it elsewhere.
+
+## Deadlines
+
+They follow CIRO's proposal of July 23, 2026:
+
+| Step | Proposed limit | Counted here from |
+|---|---|---|
+| Tell the delivering firm | 1 clearing day | the customer's request |
+| Return the asset list | 2 clearing days | Northgate accepting the request |
+| Settle | 5 clearing days, once no impediment remains | Harbour confirming the list |
+
+These were proposals when this was written, not rules in force. The simulation has no impediments (such as an investment the new firm cannot hold), so the 2-day step for finding them is left out. Holidays are a fixed list for 2026 and 2027, and days end at midnight UTC, which a real system would not do.
+
+A transfer that settled on time stays on time if a dividend turns up later.
+
+## The customer's view
+
+`src/server/customer.ts` turns the same data into what the owner should see. It has four rules: never show an amount in doubt as final, change the message as soon as a problem is found, give no date before one is known, and use no internal words. While the books disagree it shows what Northgate sent, marked as being checked.
+
 ## Main choices
 
 | Choice | Why |
@@ -94,6 +128,7 @@ Lots are only compared 24 hours after sending, so that normal delays are not rep
 | Matching by quantity | It keeps the duplicate problem real: a retry under a new id looks like a second genuine lot, so the receiver cannot simply refuse it. |
 | Simulated clock per transfer | Days of delay can be tested in milliseconds. |
 | Node runs the TypeScript directly | No server build step. |
+| Numbered SQL files for migrations | Existing data survives an upgrade, and 30 lines replace a tool. A test upgrades a database from the first version. |
 | Plain SQL through `pg`, no ORM | The constraints are the point, so they should be visible. |
 
 Left out: sign-in, partial or rejected transfers, cost basis, currency conversion and trade settlement.
