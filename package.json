@@ -14,6 +14,7 @@
     "dev": "vite",
     "typecheck": "tsc",
     "test": "vitest run",
+    "verify": "node src/verify.ts",
     "eval": "node src/eval/run.ts"
   },
   "dependencies": {
