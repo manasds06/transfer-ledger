@@ -43,6 +43,8 @@ The code checks these too, but the triggers and constraints in `db/migrations` a
 | A message is booked at most once | unique constraint on the message id |
 | No correction without an approval | corrections must reference a row in `approvals` |
 | A break is approved at most once | `approvals` has the break id as its primary key |
+| Nothing is sent before the customer has answered, or against the answer, and nothing is sold without it | trigger on `postings` that reads `impediments` |
+| The customer's answer cannot be changed | trigger on `impediments` |
 | A large correction needs two different people | trigger on `approvals` that counts sign-offs; one person counts once |
 | Nobody can lower the number of people needed, or change the fix | trigger on `breaks` |
 
@@ -52,21 +54,40 @@ A database superuser could still disable a trigger. These rules stop bugs. The r
 
 ```
 REQUESTED -> ACCEPTED -> LIST_CONFIRMED -> DELIVERING -> RECONCILING -> COMPLETED
+                          |         ^
+                          v         | sell or leave
+                        AWAITING_CUSTOMER -> CANCELLED
 ```
 
 | Message | From | Effect |
 |---|---|---|
 | `TRANSFER_REQUEST` | Harbour | Northgate accepts and sends `ASSET_LIST` |
-| `ASSET_LIST` | Northgate | Harbour confirms and sends `DELIVERY_INSTRUCTION` |
+| `ASSET_LIST` | Northgate | Harbour confirms and sends `DELIVERY_INSTRUCTION`, or asks the customer first |
 | `DELIVERY_INSTRUCTION` | Harbour | Northgate debits the customer and sends one `DELIVERY` per lot, then `DELIVERY_COMPLETE` |
 | `DELIVERY` | Northgate | Harbour credits the customer |
 | `DELIVERY_COMPLETE` | Northgate | the transfer moves to `RECONCILING` |
+| `TRANSFER_CANCELLED` | Harbour | Northgate is told that the customer cancelled; no books change |
 
 A transfer is `COMPLETED` only when reconciliation finds nothing wrong. If a problem turns up later, it goes back to `RECONCILING`.
 
 - **Retries:** the receiver records each message id in `inbox` in the same transaction as its effect. A second copy with the same id does nothing.
 - **Out of order:** a message that arrives before the transfer is ready for it goes back in the queue. Deliveries may arrive in any order, including after `DELIVERY_COMPLETE`.
 - **Restarts:** all state, including the simulated clock and the message queue, is in Postgres. Each message is one transaction.
+
+## When something cannot move
+
+Harbour checks the asset list as it arrives. Two made-up investments cannot move: a fund that only Northgate offers, and a deposit that is locked until it matures. The transfer then waits in `AWAITING_CUSTOMER`, for as long as it takes.
+
+| Choice | Offered for | What happens |
+|---|---|---|
+| Sell it and move the cash | the fund | Northgate posts a `sale` entry, and the cash goes with the rest |
+| Leave it at Northgate | both | it is left out of the delivery, and reconciliation does not report it as left behind |
+| Cancel | the whole move | nothing is posted, and the transfer ends in `CANCELLED` |
+
+- **What was offered is stored** with the answer (`impediments`), so it is on record later. The answer is also in the audit trail, and so in the record chain.
+- **One answer counts.** Answering locks the transfer first, so a double click or a second device is told there is nothing left to decide.
+- **Staff can see the question but not answer it.** There is no sign-in, so this is only as strong as the page. The API does not check who is asking.
+- **Tax wording depends on the account type.** A sale inside a TFSA or RRSP is not taxed; in a non-registered account it may be. No amount is given, because there is no cost basis.
 
 ## Reconciliation
 
@@ -109,15 +130,15 @@ They follow CIRO's proposal of July 23, 2026:
 |---|---|---|
 | Tell the delivering firm | 1 clearing day | the customer's request |
 | Return the asset list | 2 clearing days | Northgate accepting the request |
-| Settle | 5 clearing days, once no impediment remains | Harbour confirming the list |
+| Settle | 5 clearing days, once no impediment remains | Harbour confirming the list, or the customer's answer |
 
-These were proposals when this was written, not rules in force. The simulation has no impediments (such as an investment the new firm cannot hold), so the 2-day step for finding them is left out. Holidays are a fixed list for 2026 and 2027, and days end at midnight UTC, which a real system would not do.
+These were proposals when this was written, not rules in force. The proposal also gives firms 2 clearing days to find impediments. Here Harbour finds them the moment the list arrives, so that step has no deadline of its own. The settlement clock does not run while the customer decides: it starts from their answer. Holidays are a fixed list for 2026 and 2027, and days end at midnight UTC, which a real system would not do.
 
 A transfer that settled on time stays on time if a dividend turns up later.
 
 ## The customer's view
 
-`src/server/customer.ts` turns the same data into what the owner should see. It has four rules: never show an amount in doubt as final, change the message as soon as a problem is found, give no date before one is known, and use no internal words. While the books disagree it shows what Northgate sent, marked as being checked.
+`src/server/customer.ts` turns the same data into what the owner should see. It has five rules: never sell or leave anything behind without an answer, never show an amount in doubt as final, change the message as soon as a problem is found, give no date before one is known, and use no internal words. While the books disagree it shows what Northgate sent, marked as being checked.
 
 ## Main choices
 
@@ -131,7 +152,7 @@ A transfer that settled on time stays on time if a dividend turns up later.
 | Numbered SQL files for migrations | Existing data survives an upgrade, and 30 lines replace a tool. A test upgrades a database from the first version. |
 | Plain SQL through `pg`, no ORM | The constraints are the point, so they should be visible. |
 
-Left out: sign-in, partial or rejected transfers, cost basis, currency conversion and trade settlement.
+Left out: sign-in, a transfer refused by the old firm, cost basis, currency conversion and trade settlement.
 
 ## Optional AI wording
 

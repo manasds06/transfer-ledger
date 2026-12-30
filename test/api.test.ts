@@ -102,7 +102,9 @@ describe('the api', () => {
       expect((await post(`/transfers/${id}/answer`, { answer })).status).toBe(400)
     }
     const answer = { ELMF: 'sell', FIRG: 'leave' }
-    expect((await post(`/transfers/${id}/answer`, { answer })).body.customerView.question).toBeNull()
+    const { customerView } = (await post(`/transfers/${id}/answer`, { answer })).body
+    expect(customerView.question).toBeNull()
+    expect(customerView.message).toMatch(/passed your choice on/)
     expect((await post(`/transfers/${id}/answer`, { answer })).status).toBe(409)
 
     const done: TransferView = (await post(`/transfers/${id}/clock`, { to: 'attention' })).body

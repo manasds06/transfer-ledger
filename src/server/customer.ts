@@ -30,6 +30,8 @@ export function customerView(facts: Facts): CustomerView {
     headline: headline(state, breakTypes.length > 0),
     message: state === 'AWAITING_CUSTOMER'
       ? `Harbour cannot take your ${names(impediments)}. Nothing leaves Northgate until you choose.`
+      : state === 'LIST_CONFIRMED' && impediments.length > 0 && breakTypes.length === 0
+        ? 'Thank you. We have passed your choice on to Northgate. Nothing has moved yet.'
       : customerMessage(state, breakTypes, names(impediments.filter((i) => i.choice === 'leave'))),
     expectedBy: deadline?.step === 'Settlement' && (deadline.status === 'on_track' || deadline.status === 'due_soon')
       ? deadline.due.toISOString() : null,
@@ -48,8 +50,8 @@ function steps({ state, reached, impediments, decidedAt }: Facts): CustomerView[
   if (state === 'CANCELLED') return [...start, { name: 'You cancelled the move', at: decidedAt }]
   return [
     ...start,
-    ...(impediments.length > 0 ? [{ name: 'You choose what happens to what cannot move', at: decidedAt }] : []),
-    step('DELIVERING', 'Your account was sent'),
+    ...(impediments.length > 0 ? [{ name: 'You decide about what cannot move', at: decidedAt }] : []),
+    step('DELIVERING', 'Your account leaves Northgate'),
     step('COMPLETED', 'Final check of everything that arrived'),
   ]
 }

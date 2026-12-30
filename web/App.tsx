@@ -198,7 +198,7 @@ function CannotMove({ view }: { view: TransferView }) {
             <strong>{item.name}<small>{item.amount}</small></strong>
             <span>{item.reason}</span>
             <span className={item.choice ? 'chosen' : 'quiet'}>
-              {item.choice ? `Customer chose: ${item.options.find((o) => o.choice === item.choice)!.label.toLowerCase()}` : 'No answer yet'}
+              {item.choice ? `Customer’s choice: ${item.options.find((o) => o.choice === item.choice)!.label}` : 'No answer yet'}
             </span>
           </li>
         ))}

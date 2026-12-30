@@ -71,7 +71,7 @@ function Row({ row }: { row: QueueRow }) {
     <tr>
       <th scope="row"><a href={`#${row.id}`}>{row.customer}</a><small>Transfer {row.id}</small></th>
       <td className="wrong">
-        {first?.title ?? <span className="quiet">Nothing</span>}
+        {first?.title ?? <span className="quiet">{row.state === 'AWAITING_CUSTOMER' ? 'Something cannot move' : 'Nothing'}</span>}
         {others.length > 0 && <small>and {others.length} more</small>}
       </td>
       <td className="num money">{row.value}</td>
