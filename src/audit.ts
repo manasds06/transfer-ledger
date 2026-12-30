@@ -2,7 +2,7 @@ import type { Tx } from './db.ts'
 
 export type AuditAction =
   | 'transfer_created' | 'state_changed' | 'message_ignored' | 'message_postponed'
-  | 'break_opened' | 'break_cleared' | 'break_approved' | 'break_rejected' | 'break_reopened'
+  | 'break_opened' | 'break_cleared' | 'break_first_approval' | 'break_approved' | 'break_rejected' | 'break_reopened'
 
 /** Adds a line to the audit trail, in the same transaction as the thing it describes. */
 export async function audit(

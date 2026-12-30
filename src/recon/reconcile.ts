@@ -7,6 +7,7 @@ import { lockTransfer, NotFound, setState, type Transfer } from '../transfer/tra
 import { detect, type BookEntry, type Finding, type ReconInput } from './detect.ts'
 import { explain } from './explain.ts'
 import { proposeFix, type Fix } from './fix.ts'
+import { approvalsNeeded, valueOf } from './value.ts'
 
 export const toJson = (value: unknown) =>
   JSON.stringify(value, (_key, v) => (typeof v === 'bigint' ? v.toString() : v))
@@ -55,10 +56,12 @@ async function reconcile(tx: Tx, transfer: Transfer) {
 
   for (const [print, { finding, fix }] of found) {
     const explanation = explain(finding)
+    const value = valueOf(finding)
     const { rows } = await tx.query(
-      `INSERT INTO breaks (transfer_id, type, asset, fingerprint, explanation, fix, detected_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-      [transfer.id, finding.type, finding.asset, print, explanation, fix && toJson(fix), transfer.sim_now])
+      `INSERT INTO breaks (transfer_id, type, asset, fingerprint, explanation, fix, detected_at, value_cents, approvals_needed)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+      [transfer.id, finding.type, finding.asset, print, explanation, fix && toJson(fix), transfer.sim_now,
+        value, approvalsNeeded(value)])
     await audit(tx, transfer, {
       actor: 'system', action: 'break_opened', breakId: rows[0].id, detail: explanation.title,
     })
@@ -74,11 +77,16 @@ export async function reconcileTransfer(pool: Pool, transferId: number) {
 
 export type DecisionResult =
   | { outcome: 'approved' | 'rejected' }
+  | { outcome: 'first_approval' }      // recorded, but a second person has to agree
+  | { outcome: 'needs_someone_else' }  // this person has already signed
   | { outcome: 'already_decided'; status: 'fixed' | 'rejected'; by: string }
   | { outcome: 'out_of_date' }  // the books changed since this break was shown
   | { outcome: 'no_fix' }       // there is nothing to approve
 
-type BreakRow = { id: number; transfer_id: number; status: string; fingerprint: string; title: string }
+type BreakRow = {
+  id: number; transfer_id: number; status: string; fingerprint: string; title: string
+  round: number; approvals_needed: number
+}
 
 /** Locks the transfer, brings its breaks up to date, then reads the break. */
 async function openForDecision(tx: Tx, breakId: number) {
@@ -87,7 +95,7 @@ async function openForDecision(tx: Tx, breakId: number) {
   const transfer = await lockTransfer(tx, found.rows[0].transfer_id)
   await reconcile(tx, transfer)
   const { rows } = await tx.query<BreakRow>(
-    `SELECT id, transfer_id, status, fingerprint, explanation->>'title' AS title FROM breaks WHERE id = $1`, [breakId])
+    `SELECT id, transfer_id, status, fingerprint, round, approvals_needed, explanation->>'title' AS title FROM breaks WHERE id = $1`, [breakId])
   return { transfer, row: rows[0]! }
 }
 
@@ -100,7 +108,8 @@ async function notOpen(tx: Tx, row: BreakRow): Promise<DecisionResult> {
 }
 
 /**
- * Posts the fix for a break. The transfer is locked and detection runs again first, so a
+ * Records one person's approval, and posts the fix once enough people have approved.
+ * The transfer is locked and detection runs again first, so a
  * double click, a second approver or a late message can never post it twice or post a stale fix.
  */
 export async function approveBreak(
@@ -114,6 +123,17 @@ export async function approveBreak(
     const fix = findings.map((finding) => ({ finding, fix: proposeFix(finding) }))
       .find((x) => fingerprint(x.finding, x.fix) === row.fingerprint)?.fix
     if (!fix) return { outcome: 'no_fix' }
+
+    const signed = await tx.query(
+      'INSERT INTO signoffs (break_id, round, signed_by) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
+      [breakId, row.round, actor])
+    if (signed.rowCount === 0) return { outcome: 'needs_someone_else' }
+    const signoffs = await tx.query(
+      'SELECT 1 FROM signoffs WHERE break_id = $1 AND round = $2', [breakId, row.round])
+    if (signoffs.rowCount! < row.approvals_needed) {
+      await audit(tx, transfer, { actor, action: 'break_first_approval', breakId, detail: row.title })
+      return { outcome: 'first_approval' }
+    }
 
     await tx.query('INSERT INTO approvals (break_id, approved_by) VALUES ($1, $2)', [breakId, actor])
     if (fix.kind === 'resend') {
@@ -150,12 +170,15 @@ export async function rejectBreak(
   })
 }
 
-/** Puts a rejected break back in front of the analysts. Does nothing if it is not rejected. */
+/**
+ * Puts a rejected break back in front of the analysts. Does nothing if it is not rejected.
+ * Earlier approvals no longer count, because they were given before the objection.
+ */
 export async function reopenBreak(pool: Pool, breakId: number, actor: string) {
   await inTx(pool, async (tx) => {
     const { transfer, row } = await openForDecision(tx, breakId)
     if (row.status !== 'rejected') return
-    await tx.query(`UPDATE breaks SET status = 'open' WHERE id = $1`, [breakId])
+    await tx.query(`UPDATE breaks SET status = 'open', round = round + 1 WHERE id = $1`, [breakId])
     await audit(tx, transfer, { actor, action: 'break_reopened', breakId, detail: row.title })
   })
 }

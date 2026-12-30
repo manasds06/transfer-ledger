@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, expect } from 'vitest'
 import { dropDatabase, openDatabase, type Pool, type Tx } from '../src/db.ts'
+import { approveBreak } from '../src/recon/reconcile.ts'
 import type { Fault } from '../src/transfer/faults.ts'
 import { createTransfer, type Holding, type Network } from '../src/transfer/simulator.ts'
 
@@ -31,6 +32,7 @@ export async function insertApproval(tx: Tx | Pool, transferId: number): Promise
   const { rows } = await tx.query(
     `INSERT INTO breaks (transfer_id, type, fingerprint, explanation, detected_at)
      VALUES ($1, 'UNEXPLAINED', gen_random_uuid(), '{}', $2) RETURNING id`, [transferId, START])
+  await tx.query(`INSERT INTO signoffs VALUES ($1, 1, 'Test')`, [rows[0].id])
   await tx.query(`INSERT INTO approvals (break_id, approved_by) VALUES ($1, 'Test')`, [rows[0].id])
   return rows[0].id
 }
@@ -78,4 +80,11 @@ export async function expectMoved(pool: Pool, transferId: number, extraCash = 0n
   for (const asset of ['CAD', 'ALDR', 'BRCH']) {
     expect((balances[`northgate clearing ${asset}`] ?? 0n) + (balances[`harbour clearing ${asset}`] ?? 0n)).toBe(0n)
   }
+}
+
+/** Approves a break with as many people as it needs. */
+export async function approveFully(pool: Pool, breakId: number, network?: Network) {
+  const first = await approveBreak(pool, breakId, 'Priya', network)
+  if (first.outcome === 'first_approval') return approveBreak(pool, breakId, 'Tom', network)
+  return first
 }

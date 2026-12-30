@@ -36,7 +36,10 @@ async function runScenario(pool: Pool, scenario: Scenario): Promise<Result> {
     await passTime(pool, id, 12, network)
     const open = await pool.query(
       `SELECT id FROM breaks WHERE transfer_id = $1 AND status = 'open' ORDER BY id`, [id])
-    for (const row of open.rows) await approveBreak(pool, row.id, 'Evaluation', network)
+    for (const row of open.rows) {
+      const first = await approveBreak(pool, row.id, 'Evaluation', network)
+      if (first.outcome === 'first_approval') await approveBreak(pool, row.id, 'Second evaluator', network)
+    }
     const { rows } = await pool.query('SELECT state FROM transfers WHERE id = $1', [id])
     if (rows[0].state === 'COMPLETED' && !(await nextArrival(pool, id))) break
   }

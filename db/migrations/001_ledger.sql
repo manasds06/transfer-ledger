@@ -1,4 +1,4 @@
--- The whole database. Applied once, when the database is empty (see src/db.ts).
+-- The ledger, transfers and messaging. Migrations are applied in order, once each (see src/db.ts).
 -- Amounts are integers in the asset's smallest unit. Positive = debit, negative = credit.
 
 -- ---------------------------------------------------------------- the ledger
