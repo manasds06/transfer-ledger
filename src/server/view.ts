@@ -4,9 +4,10 @@ import { inTx, type Pool } from '../db.ts'
 import { getBalances, type Account, type Broker, type EntryKind } from '../ledger/ledger.ts'
 import type { Explanation } from '../recon/explain.ts'
 import type { Step } from '../recon/fix.ts'
-import { deadlineFor, type Deadline } from '../transfer/deadlines.ts'
+import { deadlineFor, whenReached, type Deadline } from '../transfer/deadlines.ts'
 import type { FaultType } from '../transfer/faults.ts'
-import { STATES, type MessageType, type ProtocolMessage, type State } from '../transfer/stateMachine.ts'
+import { describeChoice, explainReason, type AccountType, type Choice, type Impediment } from '../transfer/impediments.ts'
+import { stepOf, type MessageType, type ProtocolMessage, type State } from '../transfer/stateMachine.ts'
 import { NotFound } from '../transfer/transfers.ts'
 import { customerView, type CustomerView } from './customer.ts'
 
@@ -19,7 +20,7 @@ export type BookRow = {
   northgateSent: string
   harbourReceived: string
   harbourHolds: string
-  status: 'not_sent' | 'in_transit' | 'match' | 'off'
+  status: 'not_sent' | 'in_transit' | 'match' | 'off' | 'stays' | 'sold'
   difference: string // sent minus received
 }
 
@@ -38,6 +39,16 @@ export type BreakView = {
   decision: { by: string; detail: string } | null
 }
 
+/** An investment that cannot move, with what the customer was offered and chose. */
+export type ImpedimentView = {
+  asset: Asset
+  name: string
+  amount: string
+  reason: string
+  options: { choice: Choice; label: string; impact: string }[]
+  choice: Choice | null
+}
+
 export type EntryView = {
   id: number
   broker: Broker
@@ -51,11 +62,13 @@ export type EntryView = {
 export type TransferView = {
   id: number
   customer: string
+  accountType: AccountType
   state: State
   now: string
   reached: Partial<Record<State, string>>
   customerView: CustomerView
-  deadline: Omit<Deadline, 'due'> & { due: string }
+  deadline: (Omit<Deadline, 'due'> & { due: string }) | null
+  impediments: ImpedimentView[]
   books: BookRow[]
   breaks: BreakView[]
   entries: EntryView[]
@@ -73,7 +86,7 @@ export async function viewTransfer(pool: Pool, id: number): Promise<TransferView
     // One snapshot, so the balances, breaks and entries on screen belong together.
     await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
     const { rows: [transfer] } = await tx.query(
-      'SELECT customer_name, state, sim_now, created_at FROM transfers WHERE id = $1', [id])
+      'SELECT customer_name, account_type, state, sim_now FROM transfers WHERE id = $1', [id])
     if (!transfer) throw new NotFound(`There is no transfer ${id}`)
     const state: State = transfer.state
 
@@ -97,25 +110,36 @@ export async function viewTransfer(pool: Pool, id: number): Promise<TransferView
       `SELECT m.type, w.arrives_at AS at FROM wire w JOIN messages m ON m.id = w.message_id
        WHERE w.transfer_id = $1 AND w.status = 'queued' ORDER BY w.arrives_at, w.id LIMIT 1`, [id])
     const { rows: [records] } = await tx.query('SELECT links, problem, head FROM verify_chain($1)', [id])
+    const found = await tx.query<Impediment & { choice: Choice | null; decidedAt: string | null }>(
+      `SELECT asset, amount, reason, options, choice, decided_at AS "decidedAt"
+       FROM impediments WHERE transfer_id = $1 ORDER BY asset`, [id])
     const faults = await tx.query('SELECT id, type, status FROM faults WHERE transfer_id = $1 ORDER BY id', [id])
 
-    const reached: Partial<Record<State, string>> = {}    // the latest time in each state
-    const firstReached: Partial<Record<State, Date>> = {} // deadlines count from the first
-    for (const line of activity.rows.toReversed()) {
-      const entered = line.action === 'transfer_created' ? 'REQUESTED'
-        : line.action === 'state_changed' ? line.detail as State : null
-      if (!entered) continue
-      reached[entered] = line.at
-      firstReached[entered] ??= line.at
+    const changes = activity.rows.toReversed().flatMap((line): { state: State; at: Date }[] =>
+      line.action === 'transfer_created' ? [{ state: 'REQUESTED', at: line.at }]
+      : line.action === 'state_changed' ? [{ state: line.detail, at: line.at }] : [])
+    // For the screen: the latest time in each state, except that the list was confirmed only once.
+    const reached: Partial<Record<State, string>> = {}
+    for (const { state: entered, at } of changes) {
+      if (entered !== 'LIST_CONFIRMED' || !reached[entered]) reached[entered] = at.toISOString()
     }
-    const deadline = deadlineFor(firstReached, transfer.sim_now)
-    const deliveriesSent = STATES.indexOf(state) >= STATES.indexOf('DELIVERING')
+    const deadline = deadlineFor(state, whenReached(changes), transfer.sim_now)
+    const deliveriesSent = stepOf(state) >= stepOf('DELIVERING')
+    const impediments: ImpedimentView[] = found.rows.map((item) => ({
+      asset: item.asset, name: ASSETS[item.asset].name, choice: item.choice,
+      amount: `${formatAmount(item.amount, item.asset)} ${ASSETS[item.asset].unit}`,
+      reason: explainReason(item.reason),
+      options: item.options.map((choice) => ({ choice, ...describeChoice(choice, item, transfer.account_type) })),
+    }))
     const unsolved = breaks.rows.filter((b) => b.status === 'open' || b.status === 'rejected')
-    const books = bookRows(await getBalances(tx, id), deliveriesSent, new Set(unsolved.map((b) => b.asset)))
+    const books = bookRows(await getBalances(tx, id), state, new Set(unsolved.map((b) => b.asset)), impediments)
     return {
-      id, customer: transfer.customer_name, state, now: transfer.sim_now, reached,
-      books, deadline: { ...deadline, due: deadline.due.toISOString() },
-      customerView: customerView(state, unsolved.map((b) => b.type), books, reached, deadline),
+      id, customer: transfer.customer_name, accountType: transfer.account_type, state, now: transfer.sim_now, reached,
+      books, impediments, deadline: deadline && { ...deadline, due: deadline.due.toISOString() },
+      customerView: customerView({
+        state, breakTypes: unsolved.map((b) => b.type), books, reached, deadline, impediments,
+        decidedAt: found.rows[0]?.decidedAt ?? null,
+      }),
       breaks: breaks.rows.map(({ asset: _asset, fix, cents, ...b }) => ({
         ...b,
         value: cents === null ? null : `$${formatAmount(cents, 'CAD')}`,
@@ -144,14 +168,19 @@ export async function viewTransfer(pool: Pool, id: number): Promise<TransferView
 
 type Balances = Awaited<ReturnType<typeof getBalances>>
 
-function bookRows(balances: Balances, deliveriesSent: boolean, broken: Set<Asset | null>): BookRow[] {
+function bookRows(
+  balances: Balances, state: State, broken: Set<Asset | null>, impediments: ImpedimentView[],
+): BookRow[] {
   const get = (broker: Broker, account: Account, asset: Asset) =>
     balances.find((b) => b.broker === broker && b.account === account && b.asset === asset)?.amount ?? 0n
   const held = new Set(balances.map((b) => b.asset))
   return (Object.keys(ASSETS) as Asset[]).filter((asset) => held.has(asset)).map((asset) => {
     const sent = -get('northgate', 'clearing', asset)
     const received = get('harbour', 'clearing', asset)
-    const status = !deliveriesSent ? 'not_sent'
+    const choice = impediments.find((i) => i.asset === asset)?.choice
+    const status = state === 'CANCELLED' || choice === 'leave' ? 'stays'
+      : stepOf(state) < stepOf('DELIVERING') ? 'not_sent'
+      : choice === 'sell' ? 'sold'
       : broken.has(asset) ? 'off'
       : sent === received ? 'match'
       : 'in_transit'

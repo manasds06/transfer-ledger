@@ -26,12 +26,14 @@ export async function loadReconInput(tx: Tx, transferId: number): Promise<ReconI
   const postings = await tx.query<BookEntry['postings'][number] & { entry_id: number }>(
     `SELECT entry_id, account, asset, amount FROM postings
      WHERE entry_id IN (SELECT id FROM entries WHERE transfer_id = $1)`, [transferId])
+  const staying = await tx.query(
+    `SELECT asset FROM impediments WHERE transfer_id = $1 AND choice = 'leave'`, [transferId])
   await tx.query('RESET ROLE')
 
   const { state, waiting_since, sim_now } = transfer.rows[0]
   const byEntry = Map.groupBy(postings.rows, (p) => p.entry_id)
   return {
-    state, waitingSince: waiting_since, now: sim_now,
+    state, waitingSince: waiting_since, now: sim_now, staying: staying.rows.map((row) => row.asset),
     entries: entries.rows.map((e) => ({ ...e, postings: byEntry.get(e.id) ?? [] })),
   }
 }

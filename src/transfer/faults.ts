@@ -1,7 +1,7 @@
 import { ASSETS, type Asset } from '../assets.ts'
 import type { Tx } from '../db.ts'
 import type { Outgoing, Quantity } from './handlers.ts'
-import { PROTOCOL, STATES, type ProtocolMessage } from './stateMachine.ts'
+import { PROTOCOL, stepOf, type ProtocolMessage } from './stateMachine.ts'
 import type { Transfer } from './transfers.ts'
 
 /**
@@ -111,7 +111,8 @@ function applyFault(fault: Fault, parcels: Parcel[]): Asset | null | false {
 
 /** The fault each demo button asks for, given how far the transfer has got. */
 export function demoFault(type: FaultType, transfer: Transfer): Fault {
-  const deliveriesSent = STATES.indexOf(transfer.state) >= STATES.indexOf('DELIVERING')
+  if (transfer.state === 'CANCELLED') throw new FaultNotPossible('This move was cancelled, so nothing more will be sent')
+  const deliveriesSent = stepOf(transfer.state) >= stepOf('DELIVERING')
   if (deliveriesSent && ['MISSING_POSITION', 'WRONG_QUANTITY', 'STUCK_TRANSFER'].includes(type)) {
     throw new FaultNotPossible('Too late: everything has already been sent')
   }
@@ -122,8 +123,9 @@ export function demoFault(type: FaultType, transfer: Transfer): Fault {
     case 'LATE_DIVIDEND': return { type, amount: '4250', hoursLate: deliveriesSent ? 0 : 30 }
     case 'STUCK_TRANSFER': {
       // The message now on its way has been sent, so lose the one after it.
+      if (transfer.state === 'AWAITING_CUSTOMER') return { type, message: 'DELIVERY_INSTRUCTION' }
       const types = Object.keys(PROTOCOL) as ProtocolMessage[]
-      const next = types.find((t) => STATES.indexOf(PROTOCOL[t].from) > STATES.indexOf(transfer.state))
+      const next = types.find((t) => stepOf(PROTOCOL[t].from) > stepOf(transfer.state))
       return { type, message: next! }
     }
   }

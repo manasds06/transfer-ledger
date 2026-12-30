@@ -1,7 +1,9 @@
 import { writeFileSync } from 'node:fs'
 import { dropDatabase, openDatabase, type Pool } from '../db.ts'
 import { approveBreak } from '../recon/reconcile.ts'
+import { saleValue } from '../assets.ts'
 import { passTime } from '../service.ts'
+import { answerForCustomer } from '../transfer/decisions.ts'
 import { createTransfer, nextArrival } from '../transfer/simulator.ts'
 import { makeScenario, type Group, type Scenario } from './scenario.ts'
 import { score, type Label, type Score } from './score.ts'
@@ -10,7 +12,7 @@ import { score, type Label, type Score } from './score.ts'
  * npm run eval                    every scenario, and rewrites docs/evaluation.md
  * npm run eval -- --seed 512      one scenario, in detail
  */
-const PLAN: Record<Group, number> = { clean: 300, single: 500, combined: 400 }
+const PLAN: Record<Group, number> = { clean: 300, single: 500, combined: 400, snag: 300 }
 const AT_ONCE = 16
 const DATABASE = 'transfer_ledger_eval'
 
@@ -28,9 +30,9 @@ const allScenarios = (Object.keys(PLAN) as Group[])
 
 /** Plays a scenario through the real code, approving every proposed fix as it appears. */
 async function runScenario(pool: Pool, scenario: Scenario): Promise<Result> {
-  const { holdings, faults, network } = scenario
+  const { holdings, faults, network, accountType, answer } = scenario
   const id = await createTransfer(pool,
-    { customer: `Seed ${scenario.seed}`, holdings, faults, startsAt: new Date('2026-03-02T14:00:00Z') }, network)
+    { customer: `Seed ${scenario.seed}`, holdings, faults, accountType, startsAt: new Date('2026-03-02T14:00:00Z') }, network)
 
   for (let halfDays = 0; halfDays < 80; halfDays++) {
     await passTime(pool, id, 12, network)
@@ -41,7 +43,8 @@ async function runScenario(pool: Pool, scenario: Scenario): Promise<Result> {
       if (first.outcome === 'first_approval') await approveBreak(pool, row.id, 'Second evaluator', network)
     }
     const { rows } = await pool.query('SELECT state FROM transfers WHERE id = $1', [id])
-    if (rows[0].state === 'COMPLETED' && !(await nextArrival(pool, id))) break
+    if (rows[0].state === 'AWAITING_CUSTOMER') await answerForCustomer(pool, id, answer!, network)
+    if (['COMPLETED', 'CANCELLED'].includes(rows[0].state) && !(await nextArrival(pool, id))) break
   }
 
   const applied = await pool.query<Label & { status: string }>(
@@ -56,11 +59,17 @@ async function runScenario(pool: Pool, scenario: Scenario): Promise<Result> {
 }
 
 /** Checks the final books against the scenario itself, not against the detector's opinion. */
-async function booksAreRight(pool: Pool, id: number, { holdings, faults }: Scenario): Promise<boolean> {
-  const expected = new Map<string, bigint>()
-  const add = (asset: string, amount: bigint) => expected.set(asset, (expected.get(asset) ?? 0n) + amount)
-  for (const h of holdings) add(h.asset, h.amount)
-  for (const f of faults) if (f.type === 'LATE_DIVIDEND') add('CAD', BigInt(f.amount))
+async function booksAreRight(pool: Pool, id: number, { holdings, faults, answer }: Scenario): Promise<boolean> {
+  const expected: Record<'northgate' | 'harbour', Map<string, bigint>> = { northgate: new Map(), harbour: new Map() }
+  const add = (firm: 'northgate' | 'harbour', asset: string, amount: bigint) =>
+    expected[firm].set(asset, (expected[firm].get(asset) ?? 0n) + amount)
+  for (const { asset, amount } of holdings) {
+    const choice = answer === 'cancel' ? 'leave' : answer?.[asset]
+    if (choice === 'sell') add('harbour', 'CAD', saleValue(amount, asset))
+    else add(choice === 'leave' ? 'northgate' : 'harbour', asset, amount)
+  }
+  // A cancelled move never reaches the point where a late dividend is paid.
+  if (answer !== 'cancel') for (const f of faults) if (f.type === 'LATE_DIVIDEND') add('harbour', 'CAD', BigInt(f.amount))
 
   const { rows } = await pool.query<{ asset: string; harbour: bigint; northgate: bigint; clearing: bigint }>(
     `SELECT asset,
@@ -69,8 +78,11 @@ async function booksAreRight(pool: Pool, id: number, { holdings, faults }: Scena
        coalesce(sum(amount) FILTER (WHERE account = 'clearing'), 0)::bigint AS clearing
      FROM balances WHERE transfer_id = $1 GROUP BY asset`, [id])
   const { rows: [transfer] } = await pool.query('SELECT state FROM transfers WHERE id = $1', [id])
-  return transfer.state === 'COMPLETED' && rows.length === expected.size && rows.every((r) =>
-    r.harbour === expected.get(r.asset) && r.northgate === 0n && r.clearing === 0n)
+  const listed = new Set(rows.map((r) => r.asset))
+  return transfer.state === (answer === 'cancel' ? 'CANCELLED' : 'COMPLETED')
+    && holdings.every((h) => listed.has(h.asset))
+    && rows.every((r) => r.harbour === (expected.harbour.get(r.asset) ?? 0n)
+      && r.northgate === (expected.northgate.get(r.asset) ?? 0n) && r.clearing === 0n)
 }
 
 const percent = (part: number, whole: number) =>
@@ -103,7 +115,7 @@ function report(results: Result[]): string {
 
   return `# Evaluation results
 
-Written by \`npm run eval\`. ${results.length} seeded scenarios, each played through the real code and a real Postgres database, approving every proposed fix.
+Written by \`npm run eval\`. ${results.length} seeded scenarios, each played through the real code and a real Postgres database, approving every proposed fix. In the snag group something cannot move, so the customer sells it, leaves it behind or cancels; those transfers have no fault, one or two.
 
 | Measure | Result |
 |---|---|

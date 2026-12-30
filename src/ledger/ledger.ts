@@ -4,7 +4,7 @@ import type { Tx } from '../db.ts'
 export type Broker = 'northgate' | 'harbour'
 export type Account = 'custody' | 'customer' | 'clearing'
 export type EntryKind =
-  | 'opening' | 'dividend' | 'delivery_out' | 'delivery_in' | 'correction' | 'reversal'
+  | 'opening' | 'dividend' | 'sale' | 'delivery_out' | 'delivery_in' | 'correction' | 'reversal'
 
 /** Positive amounts are debits, negative amounts are credits. */
 export type Posting = { account: Account; asset: Asset; amount: bigint }

@@ -74,7 +74,7 @@ describe('the api', () => {
     expect(mine.map((row) => [row.id, row.need, row.value])).toEqual([
       [large, 'second_approval', '$9,888.00'], [small, 'approval', '$1,480.35'], [fine, null, null]])
     expect(mine[0]!.breaks[0]!.signedBy).toEqual(['Priya Nair'])
-    expect(mine[2]!.deadline.status).toBe('met')
+    expect(mine[2]!.deadline?.status).toBe('met')
     expect(queue.totals.waiting).toBe(queue.rows.filter((row) => row.need).length)
   })
 
@@ -86,6 +86,30 @@ describe('the api', () => {
     expect(body.totals.waiting).toBeGreaterThan(before.totals.waiting)
     const checks = await db.pool.query('SELECT v.problem FROM transfers t, verify_chain(t.id) v')
     expect(checks.rows.every((row) => row.problem === null)).toBe(true)
+  })
+
+  it('asks the customer, says what each choice means, and does what they chose', async () => {
+    const { id } = (await post('/transfers', { snag: true })).body
+    const asked: TransferView = (await post(`/transfers/${id}/clock`, { to: 'attention' })).body
+    expect(asked).toMatchObject({ state: 'AWAITING_CUSTOMER', deadline: null, breaks: [] })
+    expect(asked.customerView.headline).toBe('We need a decision from you')
+    expect(asked.customerView.question!.map((q) => [q.name, q.options.map((o) => o.choice)])).toEqual([
+      ['Elm Growth Fund', ['sell', 'leave', 'cancel']], ['Fir Term Deposit', ['leave', 'cancel']]])
+    const queue: Queue = await (await fetch(`${base}/transfers`)).json()
+    expect(queue.rows.find((row) => row.id === id)).toMatchObject({ need: null, deadline: null }) // staff cannot act
+
+    for (const answer of [undefined, null, 'sell', [], { ELMF: 'sell' }, { ELMF: 'cancel', FIRG: 'leave' }]) {
+      expect((await post(`/transfers/${id}/answer`, { answer })).status).toBe(400)
+    }
+    const answer = { ELMF: 'sell', FIRG: 'leave' }
+    expect((await post(`/transfers/${id}/answer`, { answer })).body.customerView.question).toBeNull()
+    expect((await post(`/transfers/${id}/answer`, { answer })).status).toBe(409)
+
+    const done: TransferView = (await post(`/transfers/${id}/clock`, { to: 'attention' })).body
+    expect(done.state).toBe('COMPLETED')
+    expect(done.customerView.message).toMatch(/Fir Term Deposit stayed at Northgate/)
+    expect(done.books.filter((b) => b.status !== 'match').map((b) => [b.asset, b.status])).toEqual([['ELMF', 'sold'], ['FIRG', 'stays']])
+    expect(done.records.problem).toBeNull()
   })
 
   it('refuses bad input with a clear message', async () => {

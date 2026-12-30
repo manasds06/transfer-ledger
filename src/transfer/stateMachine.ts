@@ -1,7 +1,14 @@
-export const STATES = [
+/** The steps of a move, in order. */
+export const STEPS = [
   'REQUESTED', 'ACCEPTED', 'LIST_CONFIRMED', 'DELIVERING', 'RECONCILING', 'COMPLETED',
 ] as const
-export type State = (typeof STATES)[number]
+/** A move can also leave that path: to ask the customer something, or for good. */
+export type State = (typeof STEPS)[number] | 'AWAITING_CUSTOMER' | 'CANCELLED'
+
+/** How far along the path a state is. Both side states branch off once the list is confirmed. */
+export function stepOf(state: State): number {
+  return STEPS.indexOf(state === 'AWAITING_CUSTOMER' || state === 'CANCELLED' ? 'LIST_CONFIRMED' : state)
+}
 
 /** Messages that move the transfer along, each from exactly one state to the next. */
 export const PROTOCOL = {
@@ -12,8 +19,8 @@ export const PROTOCOL = {
 } as const satisfies Record<string, { from: State; to: State }>
 export type ProtocolMessage = keyof typeof PROTOCOL
 
-/** DELIVERY and DIVIDEND_PAID change the books but not the state. */
-export type MessageType = ProtocolMessage | 'DELIVERY' | 'DIVIDEND_PAID'
+/** These do not move the transfer along. DELIVERY and DIVIDEND_PAID do change the books. */
+export type MessageType = ProtocolMessage | 'DELIVERY' | 'DIVIDEND_PAID' | 'TRANSFER_CANCELLED'
 
 export type Decision =
   | { kind: 'move'; to: State } // handle it and change state
@@ -23,14 +30,15 @@ export type Decision =
 
 /** Decides what an arriving message may do. Every message goes through here. */
 export function decide(state: State, type: MessageType): Decision {
-  const now = STATES.indexOf(state)
-  if (type === 'DIVIDEND_PAID') return { kind: 'accept' }
+  const now = stepOf(state)
+  if (type === 'DIVIDEND_PAID' || type === 'TRANSFER_CANCELLED') return { kind: 'accept' }
+  if (state === 'CANCELLED') return { kind: 'stale' }
   if (type === 'DELIVERY') {
-    return now >= STATES.indexOf('DELIVERING') ? { kind: 'accept' } : { kind: 'too_early' }
+    return now >= stepOf('DELIVERING') ? { kind: 'accept' } : { kind: 'too_early' }
   }
   const { from, to } = PROTOCOL[type]
   if (state === from) return { kind: 'move', to }
-  return now < STATES.indexOf(from) ? { kind: 'too_early' } : { kind: 'stale' }
+  return now < stepOf(from) ? { kind: 'too_early' } : { kind: 'stale' }
 }
 
 /** The message a transfer is waiting for, or null if it is not waiting for one. */

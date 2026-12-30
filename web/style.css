@@ -88,6 +88,14 @@ button.primary:hover:enabled { background: #2c3a48; }
 .timeline .current { border-color: var(--north); color: var(--ink); }
 .timeline .trouble { border-color: var(--trouble); color: var(--trouble); }
 
+/* waiting on the customer is not a fault, so it is amber rather than red */
+.timeline .waiting { border-color: #c07a00; color: #8a5300; }
+.cannot-move { margin: 0 0 36px; padding: 16px 20px; background: #fbf3e4; border-left: 5px solid #c07a00; }
+.cannot-move li { display: grid; grid-template-columns: 1fr 2fr 1.4fr; gap: 4px 24px; padding: 10px 0; }
+.cannot-move li + li { border-top: 1px solid #e5d5b5; }
+.cannot-move .chosen { font-weight: 600; }
+.cannot-move a { color: var(--north); }
+
 /* the controls are not part of the product being shown, so they sit in a dashed frame */
 .simulation {
   display: grid; grid-template-columns: 2fr 3fr; gap: 12px 32px;
@@ -146,7 +154,7 @@ thead th { color: var(--soft); font-size: 13px; }
 .books .spine { width: 150px; text-align: center; background: #e2e7ec; }
 .books thead .spine { color: var(--ink); font-weight: 600; }
 .books td.match { font-weight: 600; }
-.books td.not_sent, .books td.in_transit { color: var(--soft); }
+.books td.not_sent, .books td.in_transit, .books td.stays, .books td.sold { color: var(--soft); }
 .books td.off { color: #fff; background: var(--trouble); font-weight: 600; }
 
 .entries { margin-top: 20px; }
@@ -182,6 +190,17 @@ thead th { color: var(--soft); font-size: 13px; }
 .phone ul strong { font-weight: 600; white-space: nowrap; }
 .phone small.arrived { color: var(--harbour); }
 .phone small.checking { color: #8a5300; font-weight: 600; }
+
+.question { margin: 18px 26px 4px; padding-bottom: 20px; border-bottom: 1px solid var(--line); }
+.question fieldset { border: 0; padding: 0; margin-bottom: 18px; min-width: 0; }
+.question legend { font-size: 17px; font-weight: 650; padding: 0; }
+.question fieldset > p { color: var(--soft); margin: 4px 0 8px; }
+.question label { display: flex; gap: 10px; padding: 11px 12px; margin-top: 6px; border: 1px solid #9aa6b2; border-radius: 8px; cursor: pointer; font-weight: 600; }
+.question label:has(:checked) { border-color: var(--harbour); background: #e3efee; }
+.question input { accent-color: var(--harbour); margin-top: 4px; flex: none; }
+.question button { width: 100%; padding: 11px; }
+.question .plain { border-color: transparent; text-decoration: underline; margin-top: 4px; }
+.question .cancel { margin-top: 14px; display: grid; gap: 8px; }
 .customer aside { flex: 0 1 380px; }
 .customer aside li { padding: 14px 0; border-top: 1px solid var(--line); color: var(--soft); }
 .customer aside ul { margin-top: 14px; }
@@ -195,6 +214,7 @@ footer { margin-top: 48px; color: var(--soft); font-size: 13.5px; }
   .break { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 720px) {
+  .cannot-move li { grid-template-columns: minmax(0, 1fr); }
   body { padding: 0 14px 24px; }
   .simulation { grid-template-columns: minmax(0, 1fr); }
   .timeline ol { grid-template-columns: minmax(0, 1fr); gap: 0; }

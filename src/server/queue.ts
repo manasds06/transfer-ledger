@@ -1,6 +1,6 @@
 import { formatAmount } from '../assets.ts'
 import type { Pool } from '../db.ts'
-import { deadlineFor, type Deadline } from '../transfer/deadlines.ts'
+import { deadlineFor, whenReached, type Deadline } from '../transfer/deadlines.ts'
 import type { State } from '../transfer/stateMachine.ts'
 
 /** What has to happen next, or null if nobody needs to do anything. */
@@ -13,7 +13,7 @@ export type QueueRow = {
   breaks: { title: string; value: string | null; detectedAt: string; signedBy: string[] }[]
   value: string | null // money out of place across its breaks
   need: Need | null
-  deadline: Omit<Deadline, 'due'> & { due: string }
+  deadline: (Omit<Deadline, 'due'> & { due: string }) | null
 }
 
 export type Queue = {
@@ -39,13 +39,12 @@ function needOf(breaks: BreakRow[]): Need | null {
 export async function readQueue(pool: Pool): Promise<Queue> {
   const { rows } = await pool.query<{
     id: number; customer: string; state: State; now: Date
-    reached: Partial<Record<State, string>>; breaks: BreakRow[]
+    changes: { state: State; at: string }[]; breaks: BreakRow[]
   }>(
     `SELECT t.id, t.customer_name AS customer, t.state, t.sim_now AS now,
-       (SELECT json_object_agg(detail, at) FROM (
-          SELECT CASE action WHEN 'transfer_created' THEN 'REQUESTED' ELSE detail END AS detail, min(sim_at) AS at
-          FROM audit_log WHERE transfer_id = t.id AND action IN ('transfer_created', 'state_changed')
-          GROUP BY 1) first_times) AS reached,
+       (SELECT json_agg(json_build_object(
+            'state', CASE action WHEN 'transfer_created' THEN 'REQUESTED' ELSE detail END, 'at', sim_at) ORDER BY id)
+          FROM audit_log WHERE transfer_id = t.id AND action IN ('transfer_created', 'state_changed')) AS changes,
        coalesce((SELECT json_agg(json_build_object(
             'title', b.explanation->>'title', 'value', b.value_cents::text, 'detectedAt', b.detected_at,
             'status', b.status, 'needed', b.approvals_needed, 'hasFix', b.fix IS NOT NULL,
@@ -55,12 +54,11 @@ export async function readQueue(pool: Pool): Promise<Queue> {
      FROM transfers t ORDER BY t.id DESC LIMIT 300`)
 
   const all = rows.map((row) => {
-    const reached = Object.fromEntries(
-      Object.entries(row.reached ?? {}).map(([state, at]) => [state, new Date(at)])) as Partial<Record<State, Date>>
+    const reached = whenReached((row.changes ?? []).map(({ state, at }) => ({ state, at: new Date(at) })))
     const cents = row.breaks.reduce((sum, b) => sum + BigInt(b.value ?? 0), 0n)
-    return { row, cents, need: needOf(row.breaks), deadline: deadlineFor(reached, row.now) }
+    return { row, cents, need: needOf(row.breaks), deadline: deadlineFor(row.state, reached, row.now) }
   })
-  const isLate = (x: (typeof all)[number]) => x.deadline.status === 'late'
+  const isLate = (x: (typeof all)[number]) => x.deadline?.status === 'late'
   all.sort((a, b) =>
     Number(b.need !== null) - Number(a.need !== null)
     || Number(isLate(b)) - Number(isLate(a))
@@ -70,7 +68,7 @@ export async function readQueue(pool: Pool): Promise<Queue> {
     rows: all.map(({ row, cents, need, deadline }) => ({
       id: row.id, customer: row.customer, state: row.state, need,
       value: cents > 0n ? dollars(cents) : null,
-      deadline: { ...deadline, due: deadline.due.toISOString() },
+      deadline: deadline && { ...deadline, due: deadline.due.toISOString() },
       breaks: row.breaks.map((b) => ({
         title: b.title, detectedAt: b.detectedAt, signedBy: b.signedBy,
         value: b.value === null ? null : dollars(BigInt(b.value)),

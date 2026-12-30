@@ -1,38 +1,41 @@
 # Evaluation results
 
-Written by `npm run eval`. 1200 seeded scenarios, each played through the real code and a real Postgres database, approving every proposed fix.
+Written by `npm run eval`. 1500 seeded scenarios, each played through the real code and a real Postgres database, approving every proposed fix. In the snag group something cannot move, so the customer sells it, leaves it behind or cancels; those transfers have no fault, one or two.
 
 | Measure | Result |
 |---|---|
-| Faults noticed | 97.2% (1457 of 1499) |
-| Faults given the right cause | 95.8% (1436 of 1499) |
-| Breaks raised that match no fault | 6.7% (104 of 1561) |
-| Fault-free transfers with a false alarm | 4.7% (14 of 300) |
-| Final books exactly right after approvals | 100.0% (1200 of 1200) |
+| Faults noticed | 97.4% (1737 of 1783) |
+| Faults given the right cause | 96.2% (1715 of 1783) |
+| Breaks raised that match no fault | 7.5% (140 of 1877) |
+| Fault-free transfers with a false alarm | 5.7% (23 of 406) |
+| Final books exactly right after approvals | 100.0% (1500 of 1500) |
+
+15 further faults had nothing left to act on, so they are not counted.
 
 | Group | Scenarios | Faults | Noticed | Right cause | False alarms | Books right |
 |---|---|---|---|---|---|---|
 | clean | 300 | 0 | n/a | n/a | 28 | 100.0% (300 of 300) |
 | single | 500 | 500 | 100.0% (500 of 500) | 99.2% (496 of 500) | 40 | 100.0% (500 of 500) |
 | combined | 400 | 999 | 95.8% (957 of 999) | 94.1% (940 of 999) | 36 | 100.0% (400 of 400) |
+| snag | 300 | 284 | 98.6% (280 of 284) | 98.2% (279 of 284) | 36 | 100.0% (300 of 300) |
 
 ## By fault type
 
 | Type | Faults | Right cause | Wrong cause | Missed | False alarms of this type |
 |---|---|---|---|---|---|
-| MISSING_POSITION | 301 | 286 | 0 | 15 | 53 |
-| DUPLICATE_MESSAGE | 305 | 279 | 2 | 24 | 45 |
-| WRONG_QUANTITY | 337 | 315 | 19 | 3 | 0 |
-| LATE_DIVIDEND | 281 | 281 | 0 | 0 | 0 |
-| STUCK_TRANSFER | 275 | 275 | 0 | 0 | 4 |
+| MISSING_POSITION | 358 | 341 | 0 | 17 | 70 |
+| DUPLICATE_MESSAGE | 362 | 334 | 2 | 26 | 61 |
+| WRONG_QUANTITY | 394 | 371 | 20 | 3 | 0 |
+| LATE_DIVIDEND | 336 | 336 | 0 | 0 | 0 |
+| STUCK_TRANSFER | 333 | 333 | 0 | 0 | 7 |
 | UNEXPLAINED | 0 | 0 | 0 | 0 | 2 |
 
 ## Wrong causes
 
 | Fault | Reported as | Count |
 |---|---|---|
+| WRONG_QUANTITY | DUPLICATE_MESSAGE | 9 |
 | WRONG_QUANTITY | UNEXPLAINED | 9 |
-| WRONG_QUANTITY | DUPLICATE_MESSAGE | 8 |
 | DUPLICATE_MESSAGE | UNEXPLAINED | 2 |
 | WRONG_QUANTITY | MISSING_POSITION | 2 |
 

@@ -2,7 +2,7 @@ import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { passTime, runUntilAttention } from '../src/service.ts'
 import { advanceTo, deliverNext, steadyNetwork, type Network } from '../src/transfer/simulator.ts'
-import { awaitedMessage, decide, PROTOCOL, STATES, type MessageType } from '../src/transfer/stateMachine.ts'
+import { awaitedMessage, decide, PROTOCOL, STEPS, type MessageType } from '../src/transfer/stateMachine.ts'
 import { addHours } from '../src/transfer/transfers.ts'
 import { balanceMap, expectMoved, getBreaks, getTransfer, newTransfer, START, useTestDatabase } from './helpers.ts'
 
@@ -11,18 +11,27 @@ const db = useTestDatabase()
 describe('state machine', () => {
   it('each protocol message moves exactly one state, one step forward', () => {
     for (const [type, { from, to }] of Object.entries(PROTOCOL)) {
-      for (const state of STATES) {
+      for (const state of STEPS) {
         const decision = decide(state, type as MessageType)
         if (state === from) expect(decision).toEqual({ kind: 'move', to })
-        else expect(decision.kind).toBe(STATES.indexOf(state) < STATES.indexOf(from) ? 'too_early' : 'stale')
+        else expect(decision.kind).toBe(STEPS.indexOf(state) < STEPS.indexOf(from) ? 'too_early' : 'stale')
       }
-      expect(STATES.indexOf(to)).toBe(STATES.indexOf(from) + 1)
+      expect(STEPS.indexOf(to)).toBe(STEPS.indexOf(from) + 1)
       expect(awaitedMessage(from)).toBe(type)
     }
   })
 
+  it('sends nothing on from a transfer that is cancelled or waiting for its customer', () => {
+    for (const type of Object.keys(PROTOCOL) as MessageType[]) {
+      expect(decide('CANCELLED', type).kind).toBe('stale')
+      expect(decide('AWAITING_CUSTOMER', type).kind).not.toBe('move')
+    }
+    expect(decide('CANCELLED', 'DELIVERY').kind).toBe('stale')
+    expect(awaitedMessage('AWAITING_CUSTOMER')).toBeNull()
+  })
+
   it('takes deliveries in any state after they were sent, and never before', () => {
-    expect(STATES.map((s) => decide(s, 'DELIVERY').kind))
+    expect(STEPS.map((s) => decide(s, 'DELIVERY').kind))
       .toEqual(['too_early', 'too_early', 'too_early', 'accept', 'accept', 'accept'])
   })
 })

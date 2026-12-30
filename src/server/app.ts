@@ -5,6 +5,7 @@ import { BUSY_WEEK_SIZE, createBusyWeek, createDemoTransfer } from '../demo.ts'
 import { approveBreak, rejectBreak, reopenBreak } from '../recon/reconcile.ts'
 import type { Reworder } from '../recon/reword.ts'
 import { nextMessage, passTime, runUntilAttention } from '../service.ts'
+import { answerForCustomer, BadAnswer, NotAsked } from '../transfer/decisions.ts'
 import { FaultNotPossible, type FaultType } from '../transfer/faults.ts'
 import { injectDemoFault } from '../transfer/simulator.ts'
 import { NotFound } from '../transfer/transfers.ts'
@@ -45,10 +46,10 @@ export function createApp(pool: Pool, options: { webFolder?: string; reword?: Re
 
   app.get('/api/transfers', async (_req, res) => { res.json(await readQueue(pool)) })
 
-  app.post('/api/transfers', async (_req, res) => {
+  app.post('/api/transfers', async (req, res) => {
     const { rows } = await pool.query('SELECT count(*)::int AS n FROM transfers')
     if (rows[0].n >= MOST_TRANSFERS) throw new Full('There are already enough transfers to look at')
-    res.status(201).json(await viewTransfer(pool, await createDemoTransfer(pool)))
+    res.status(201).json(await viewTransfer(pool, await createDemoTransfer(pool, req.body.snag === true)))
   })
 
   app.post('/api/busy-week', async (_req, res) => {
@@ -72,6 +73,15 @@ export function createApp(pool: Pool, options: { webFolder?: string; reword?: Re
   app.post('/api/transfers/:id/faults', async (req, res) => {
     const id = idOf(req)
     await injectDemoFault(pool, id, oneOf(req.body.type, FAULTS, 'type'))
+    res.json(await viewTransfer(pool, id))
+  })
+
+  // The customer's own decision, so there is no analyst's name on it.
+  app.post('/api/transfers/:id/answer', async (req, res) => {
+    const id = idOf(req)
+    const { answer } = req.body
+    if (answer !== 'cancel' && (typeof answer !== 'object' || answer === null)) throw new BadRequest('Send an answer')
+    await answerForCustomer(pool, id, answer)
     res.json(await viewTransfer(pool, id))
   })
 
@@ -104,8 +114,8 @@ export function createApp(pool: Pool, options: { webFolder?: string; reword?: Re
 
   app.use((err: Error & { status?: number }, _req: Request, res: Response, _next: NextFunction) => {
     const status = err instanceof NotFound ? 404
-      : err instanceof BadRequest ? 400
-      : err instanceof FaultNotPossible || err instanceof Full ? 409
+      : err instanceof BadRequest || err instanceof BadAnswer ? 400
+      : err instanceof FaultNotPossible || err instanceof NotAsked || err instanceof Full ? 409
       : err.status ?? 500 // express.json sets a status for malformed bodies
     if (status >= 500) console.error(err)
     res.status(status).json({ error: status >= 500 ? 'Something went wrong on the server. Check where things stand before trying again.' : err.message })

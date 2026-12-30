@@ -35,7 +35,8 @@ export async function runUntilAttention(pool: Pool, transferId: number, network?
     const unsolved = await unsolvedBreaks()
     if (unsolved.some((id) => !before.has(id))) return
     const { state } = await readClock(pool, transferId)
+    if (state === 'AWAITING_CUSTOMER') return
     const waitingForPerson = unsolved.length > 0
-    if ((state === 'COMPLETED' || waitingForPerson) && !(await nextArrival(pool, transferId))) return
+    if ((state === 'COMPLETED' || state === 'CANCELLED' || waitingForPerson) && !(await nextArrival(pool, transferId))) return
   }
 }

@@ -38,8 +38,22 @@ export type Deadline = {
   status: 'on_track' | 'due_soon' | 'late' | 'met' | 'missed'
 }
 
-/** The deadline a transfer is working towards. `reached` holds when it first entered each state. */
-export function deadlineFor(reached: Partial<Record<State, Date>>, now: Date): Deadline {
+/** When a transfer entered each state, taking the first or the last time as `deadlineFor` needs it. */
+export type Reached = Partial<Record<State, Date>>
+
+/**
+ * Collects those times from the audit trail's state changes, oldest first. A transfer returns to
+ * LIST_CONFIRMED once the customer has decided, and the settlement clock starts then.
+ */
+export function whenReached(changes: { state: State; at: Date }[]): Reached {
+  const reached: Reached = {}
+  for (const { state, at } of changes) if (state === 'LIST_CONFIRMED' || !reached[state]) reached[state] = at
+  return reached
+}
+
+/** The deadline a transfer is working towards, or null if neither firm is the one to act. */
+export function deadlineFor(state: State, reached: Reached, now: Date): Deadline | null {
+  if (state === 'AWAITING_CUSTOMER' || state === 'CANCELLED') return null
   const { step, from, days } =
     reached.LIST_CONFIRMED ? { step: 'Settlement' as const, from: reached.LIST_CONFIRMED, days: SETTLE_DAYS }
     : reached.ACCEPTED ? { step: 'Asset list' as const, from: reached.ACCEPTED, days: ASSET_LIST_DAYS }
