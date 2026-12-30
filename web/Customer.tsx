@@ -47,8 +47,10 @@ function Question({ items, busy, answer }: { items: ImpedimentView[]; busy: bool
 }
 
 /** The same transfer on the customer's phone. */
-export function Customer({ name, view, busy, answer }: {
-  name: string; view: CustomerView; busy: boolean; answer: (answer: AnswerBody) => void
+export function Customer({ name, view, busy, answer, signIn }: {
+  name: string; view: CustomerView; busy: boolean
+  answer?: (answer: AnswerBody) => void // only the customer can answer
+  signIn?: () => void                   // offered to staff instead
 }) {
   const next = view.steps.findIndex((step) => !step.at)
   return (
@@ -60,7 +62,7 @@ export function Customer({ name, view, busy, answer }: {
           <p>{view.message}</p>
           {view.expectedBy && <p className="expected">Expected by <strong>{formatDay(view.expectedBy)}</strong></p>}
         </header>
-        {view.question && <Question items={view.question} busy={busy} answer={answer} />}
+        {view.question && <Question items={view.question} busy={busy || !answer} answer={answer ?? (() => {})} />}
         <ol>
           {view.steps.map((step, i) => (
             <li key={step.name} className={step.at ? 'done' : i === next ? 'next' : ''}>
@@ -79,6 +81,9 @@ export function Customer({ name, view, busy, answer }: {
         </ul>
       </section>
       <aside>
+        {view.question && signIn && (
+          <p className="preview">You are looking at {name}’s page as staff, so you cannot answer for them. <button disabled={busy} onClick={signIn}>Sign in as {name}</button></p>
+        )}
         <h2>What this page never does</h2>
         <ul>
           <li><strong>Show a number in doubt.</strong> While the books disagree, it shows what Northgate sent and says it is being checked.</li>

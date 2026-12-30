@@ -1,16 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { ANALYSTS } from '../src/analysts.ts'
+import { useEffect, useRef, useState } from 'react'
+import type { Session } from '../src/server/app.ts'
 import type { Queue } from '../src/server/queue.ts'
 import type { TransferView } from '../src/server/view.ts'
 import type { DecisionResult } from '../src/recon/reconcile.ts'
 import type { FaultType } from '../src/transfer/faults.ts'
 import { ACCOUNT_NAMES, formatTime, messageName, STATE_NAMES } from '../src/format.ts'
 import { STEPS, stepOf, type MessageType, type State } from '../src/transfer/stateMachine.ts'
-import { api } from './api.ts'
+import { api, SignedOut } from './api.ts'
 import { Books, Entries } from './Books.tsx'
 import { Breaks, type Decide } from './Breaks.tsx'
 import { Customer } from './Customer.tsx'
+import { CustomerPage } from './CustomerPage.tsx'
 import { DeadlineText, QueuePage } from './Queue.tsx'
+import { SignIn, type SignInAs } from './SignIn.tsx'
+import { usePolling } from './usePolling.ts'
 
 const FAULTS: [FaultType, string][] = [
   ['MISSING_POSITION', 'Lose a delivery'],
@@ -46,126 +49,136 @@ function readAddress() {
   return { id: Number(id) || null, customer: page === 'customer' }
 }
 
+/** Does one thing at a time and shows how it went. */
+export type Run = (action: () => Promise<string | void>) => Promise<void>
+
+/** Who is signed in decides what there is to see. The server decides again for every request. */
 export function App() {
-  const [queue, setQueue] = useState<Queue | null>(null)
-  const [view, setView] = useState<TransferView | null>(null)
-  const [address, setAddress] = useState(readAddress)
-  const [actor, setActor] = useState(() => sessionStorage.getItem('actor') ?? ANALYSTS[0]!)
+  const [session, setSession] = useState<Session | null>(null)
   const [notice, setNotice] = useState<{ text: string; bad: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
-  const [aiWording, setAiWording] = useState(false)
-  const working = useRef(false)   // set at once, unlike state, so a double click cannot slip through
-  const changes = useRef(0)       // lets a slow background refresh notice that it is out of date
+  const working = useRef(false) // set at once, unlike state, so a double click cannot slip through
 
-  const refresh = useCallback(async () => {
-    const before = changes.current
-    const { id } = readAddress()
-    if (id) {
-      const next = await api<TransferView>(`/transfers/${id}`)
-      if (changes.current === before) setView(next)
-    } else {
-      const next = await api<Queue>('/transfers')
-      if (changes.current === before) setQueue(next)
-    }
-  }, [])
-
-  // Load, then keep up with whatever other people do.
-  useEffect(() => {
-    let failed = false
-    const load = () => refresh().then(
-      () => { if (failed) { failed = false; setNotice(null) } },
-      (err: Error) => { failed = true; setNotice({ text: err.message, bad: true }) })
-    const onHash = () => {
-      changes.current++
-      setAddress(readAddress())
-      setNotice(null)
-      window.scrollTo(0, 0)
-      void load()
-    }
-    void load()
-    const timer = setInterval(() => { if (!document.hidden && !working.current) void load() }, 4000)
-    window.addEventListener('hashchange', onHash)
-    return () => { clearInterval(timer); window.removeEventListener('hashchange', onHash) }
-  }, [refresh])
-
-  useEffect(() => {
-    api<{ aiWording: boolean }>('/settings').then((s) => setAiWording(s.aiWording), () => {}) // optional, so stay quiet
-  }, [])
-
-  async function run(action: () => Promise<string | void>) {
+  const onError = (err: Error | null) => {
+    if (err instanceof SignedOut) setSession((s) => s && { ...s, person: null })
+    setNotice(err && { text: err.message, bad: true })
+  }
+  const run: Run = async (action) => {
     if (working.current) return
     working.current = true
-    changes.current++
     setBusy(true)
     setNotice(null)
     try {
       const message = await action()
-      changes.current++
-      await refresh()
       if (message) setNotice({ text: message, bad: false })
     } catch (err) {
-      setNotice({ text: (err as Error).message, bad: true })
-      await refresh().catch(() => {}) // part of the work may have been done
+      onError(err as Error)
     } finally {
       working.current = false
       setBusy(false)
     }
   }
 
-  const post = (path: string, body: object) => run(async () => setView(await api<TransferView>(path, body)))
-  const newTransfer = (snag: boolean) => run(async () => {
-    window.location.hash = String((await api<TransferView>('/transfers', { snag })).id)
-  })
-  const busyWeek = () => run(async () => {
-    setQueue(await api<Queue>('/busy-week', {}))
-    return 'Added 24 made-up transfers from the past nine days.'
-  })
-  const decide: Decide = (id, decision, reason) => run(async () =>
-    outcomeMessage(await api<DecisionResult | { outcome: 'reopened' }>(`/breaks/${id}/decision`, { actor, decision, reason })))
+  useEffect(() => { api<Session>('/session').then(setSession, onError) }, [])
 
-  const current = view?.id === address.id ? view : null // not the one we just left
+  const signIn: SignInAs = (as, transfer) => void run(async () => {
+    const { person } = await api<Pick<Session, 'person'>>('/session', { as, transfer })
+    // A customer has one page. Staff go back to the transfer they came from.
+    if (person?.role === 'customer' || person === null) window.scrollTo(0, 0)
+    setSession((s) => s && { ...s, person })
+  })
+
+  const person = session?.person ?? null
   return (
     <>
       <header className="top">
         <a className="name" href="#">Transfer Ledger</a>
-        <label>Acting as
-          <select value={actor} onChange={(e) => { setActor(e.target.value); sessionStorage.setItem('actor', e.target.value) }}>
-            {ANALYSTS.map((name) => <option key={name}>{name}</option>)}
-          </select>
-        </label>
+        {person && (
+          <div className="who">
+            <span>{person.name}<small>{person.role === 'analyst' ? 'Harbour staff' : 'Customer'}</small></span>
+            <button disabled={busy} onClick={() => signIn(null)}>Switch person</button>
+          </div>
+        )}
       </header>
 
       <div role="status" className={notice ? `notice${notice.bad ? ' bad' : ''}` : ''}>{notice?.text}</div>
 
-      {address.id === null
-        ? queue ? <QueuePage queue={queue} busy={busy} newTransfer={newTransfer} busyWeek={busyWeek} />
-          : !notice && <p className="loading">Loading the queue</p>
-        : current ? (
-          <main>
-            <Heading view={current} customer={address.customer} />
-            {address.customer ? (
-              <Customer key={current.id} name={current.customer} view={current.customerView} busy={busy}
-                answer={(answer) => post(`/transfers/${current.id}/answer`, { answer })} />
-            ) : (
-              <>
-                <Timeline view={current} />
-                <Simulation view={current} busy={busy} post={post} />
-                {current.impediments.length > 0 && <CannotMove view={current} />}
-                <div className="columns">
-                  <div>
-                    <Breaks key={current.id} breaks={current.breaks} actor={actor} busy={busy} decide={decide} aiWording={aiWording} />
-                    <Books rows={current.books} />
-                    <Entries entries={current.entries} />
-                  </div>
-                  <Trail view={current} />
-                </div>
-              </>
-            )}
-          </main>
-        ) : !notice && <p className="loading">Loading the transfer</p>}
+      {!session ? !notice && <p className="loading">Loading</p>
+        : !person ? <SignIn busy={busy} demo={session.demo} signIn={signIn} />
+        : person.role === 'customer' ? <CustomerPage key={person.transferId} run={run} busy={busy} onError={onError} />
+        : <Staff name={person.name} aiWording={session.aiWording} busy={busy} run={run} onError={onError} signIn={signIn} />}
 
       <footer>Northgate, Harbour, the customers and all amounts are made up. Times are simulated, in UTC.</footer>
     </>
+  )
+}
+
+type StaffProps = {
+  name: string; aiWording: boolean; busy: boolean; run: Run; onError: (err: Error | null) => void; signIn: SignInAs
+}
+
+function Staff(props: StaffProps) {
+  const [address, setAddress] = useState(readAddress)
+  useEffect(() => {
+    const onHash = () => {
+      setAddress(readAddress())
+      window.scrollTo(0, 0)
+    }
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
+  return address.id === null ? <AllTransfers {...props} /> : <OneTransfer {...props} id={address.id} customer={address.customer} />
+}
+
+function AllTransfers({ busy, run, onError }: StaffProps) {
+  const [queue, setQueue] = usePolling<Queue>('/transfers', busy, onError)
+  if (!queue) return <p className="loading">Loading the queue</p>
+  return (
+    <QueuePage queue={queue} busy={busy}
+      newTransfer={(snag) => run(async () => {
+        window.location.hash = String((await api<TransferView>('/transfers', { snag })).id)
+      })}
+      busyWeek={() => run(async () => {
+        setQueue(await api<Queue>('/busy-week', {}))
+        return 'Added 24 made-up transfers from the past nine days.'
+      })} />
+  )
+}
+
+function OneTransfer({ id, customer, name, aiWording, busy, run, onError, signIn }: StaffProps & { id: number; customer: boolean }) {
+  const [view, setView] = usePolling<TransferView>(`/transfers/${id}`, busy, onError)
+  if (!view) return <p className="loading">Loading the transfer</p>
+  const reload = async () => setView(await api<TransferView>(`/transfers/${id}`))
+  // If something fails, part of the work may have been done, so look again either way.
+  const change = (work: () => Promise<string | void>) => run(async () => {
+    try {
+      return await work()
+    } finally {
+      await reload().catch(() => {})
+    }
+  })
+  const post = (path: string, body: object) => change(async () => { await api(path, body) })
+  const decide: Decide = (breakId, decision, reason) => change(async () =>
+    outcomeMessage(await api<DecisionResult | { outcome: 'reopened' }>(`/breaks/${breakId}/decision`, { decision, reason })))
+  return (
+    <main>
+      <Heading view={view} customer={customer} />
+      {customer ? <Customer name={view.customer} view={view.customerView} busy={busy} signIn={() => signIn('customer', id)} /> : (
+        <>
+          <Timeline view={view} />
+          <Simulation view={view} busy={busy} post={post} />
+          {view.impediments.length > 0 && <CannotMove view={view} busy={busy} signIn={() => signIn('customer', id)} />}
+          <div className="columns">
+            <div>
+              <Breaks key={view.id} breaks={view.breaks} actor={name} busy={busy} decide={decide} aiWording={aiWording} />
+              <Books rows={view.books} />
+              <Entries entries={view.entries} />
+            </div>
+            <Trail view={view} />
+          </div>
+        </>
+      )}
+    </main>
   )
 }
 
@@ -187,7 +200,7 @@ function Heading({ view, customer }: { view: TransferView; customer: boolean }) 
 }
 
 /** What stands in the way, and what the customer said about it. Staff can read this but not choose. */
-function CannotMove({ view }: { view: TransferView }) {
+function CannotMove({ view, busy, signIn }: { view: TransferView; busy: boolean; signIn: () => void }) {
   const waiting = view.state === 'AWAITING_CUSTOMER'
   return (
     <section className="cannot-move" aria-labelledby="cannot-title">
@@ -203,7 +216,7 @@ function CannotMove({ view }: { view: TransferView }) {
           </li>
         ))}
       </ul>
-      {waiting && <p>Only the customer can decide. <a href={`#${view.id}/customer`}>Answer as {view.customer}</a></p>}
+      {waiting && <p>Only the customer can decide. <button disabled={busy} onClick={signIn}>Sign in as {view.customer}</button></p>}
     </section>
   )
 }
