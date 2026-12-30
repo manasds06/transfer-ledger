@@ -1,3 +1,4 @@
+import type { AccountType } from './transfer/impediments.ts'
 import type { MessageType, State } from './transfer/stateMachine.ts'
 
 const dateTime = new Intl.DateTimeFormat('en-CA', {
@@ -17,7 +18,13 @@ export const STATE_NAMES: Record<State, string> = {
   REQUESTED: 'Requested',
   ACCEPTED: 'Accepted',
   LIST_CONFIRMED: 'List confirmed',
+  AWAITING_CUSTOMER: 'Customer to decide',
   DELIVERING: 'Delivering',
   RECONCILING: 'Checking books',
   COMPLETED: 'Completed',
+  CANCELLED: 'Cancelled',
+}
+
+export const ACCOUNT_NAMES: Record<AccountType, string> = {
+  NON_REGISTERED: 'Non-registered account', TFSA: 'TFSA', RRSP: 'RRSP',
 }

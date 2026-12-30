@@ -8,6 +8,7 @@ export type ReconInput = {
   waitingSince: Date
   now: Date
   entries: BookEntry[] // in the order they were posted
+  staying: Asset[]     // what the customer chose to leave at Northgate
 }
 
 export type BookEntry = {
@@ -59,7 +60,9 @@ export function detect(input: ReconInput): { findings: Finding[]; settled: boole
   const live = input.entries.filter((e) => e.kind !== 'reversal' && !reversed.has(e.id))
   const assets = [...new Set(input.entries.flatMap((e) => e.postings.map((p) => p.asset)))].sort()
 
-  for (const asset of assets) findings.push(...findLeftBehind(asset, live))
+  for (const asset of assets) {
+    if (!input.staying.includes(asset)) findings.push(...findLeftBehind(asset, live))
+  }
 
   const settled = hoursSince(lastSent.occurredAt, input.now) >= DELIVERY_GRACE_HOURS
   if (settled) {
@@ -79,7 +82,7 @@ function lots(entries: BookEntry[], broker: Broker, account: Account, asset: Ass
       .map((p) => ({ entryId: e.id, asset, amount: p.amount, at: e.occurredAt })))
 }
 
-/** Once the account has moved, nothing should remain in it at Northgate. */
+/** Once the account has moved, nothing the customer wanted moved should remain in it at Northgate. */
 function findLeftBehind(asset: Asset, live: BookEntry[]): Finding[] {
   const customer = lots(live, 'northgate', 'customer', asset)
   const amount = -customer.reduce((sum, lot) => sum + lot.amount, 0n) // customer balances are credits

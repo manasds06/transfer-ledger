@@ -7,6 +7,8 @@ const VERDICT: Record<BookRow['status'], (row: BookRow) => string> = {
   not_sent: () => 'Not sent yet',
   in_transit: (row) => `${row.difference} on the way`,
   match: () => 'Match',
+  stays: () => 'Stays at Northgate',
+  sold: () => 'Sold, moved as cash',
   off: (row) => {
     if (!isZero(row.difference)) return `Off by ${row.difference.replace('-', '')}`
     return isZero(row.northgateHolds) ? 'Only in total' : `${row.northgateHolds} left behind`

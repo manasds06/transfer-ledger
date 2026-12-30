@@ -1,4 +1,6 @@
 import type { Asset } from '../assets.ts'
+import type { Answer } from '../transfer/decisions.ts'
+import type { AccountType } from '../transfer/impediments.ts'
 import type { Fault, FaultType, Garble } from '../transfer/faults.ts'
 import type { Holding, Network } from '../transfer/simulator.ts'
 import { PROTOCOL, type ProtocolMessage } from '../transfer/stateMachine.ts'
@@ -23,8 +25,12 @@ export function seededRandom(seed: number): Random {
   return { next, int, pick: (items) => items[int(0, items.length - 1)]! }
 }
 
-export type Group = 'clean' | 'single' | 'combined'
-export type Scenario = { seed: number; group: Group; holdings: Holding[]; faults: Fault[]; network: Network }
+export type Group = 'clean' | 'single' | 'combined' | 'snag'
+export type Scenario = {
+  seed: number; group: Group; holdings: Holding[]; faults: Fault[]; network: Network
+  accountType: AccountType
+  answer: Answer | null // what the customer says if something cannot move
+}
 
 const FAULT_TYPES: FaultType[] =
   ['MISSING_POSITION', 'DUPLICATE_MESSAGE', 'WRONG_QUANTITY', 'LATE_DIVIDEND', 'STUCK_TRANSFER']
@@ -32,17 +38,21 @@ const FAULT_TYPES: FaultType[] =
 export function makeScenario(seed: number, group: Group): Scenario {
   const random = seededRandom(seed)
   const types: FaultType[] = []
-  const count = { clean: 0, single: 1, combined: random.int(2, 3) }[group]
+  const several = random.int(2, 3) // drawn for every group, so that each seed keeps its scenario
+  const count = { clean: 0, single: 1, combined: several, snag: group === 'snag' ? random.int(0, 2) : 0 }[group]
   while (types.length < count) {
     const type = random.pick(FAULT_TYPES)
     // The same delivery fault can strike twice. Dividends and stalls happen once.
     if ((type === 'LATE_DIVIDEND' || type === 'STUCK_TRANSFER') && types.includes(type)) continue
     types.push(type)
   }
+  const holdings = makeHoldings(random)
+  const faults = types.map((type) => makeFault(type, random))
+  const snag = group === 'snag' ? makeSnag(random) : { holdings: [], accountType: 'NON_REGISTERED' as const, answer: null }
   return {
-    seed, group,
-    holdings: makeHoldings(random),
-    faults: types.map((type) => makeFault(type, random)),
+    seed, group, faults,
+    holdings: [...holdings, ...snag.holdings],
+    accountType: snag.accountType, answer: snag.answer,
     network: {
       // Mostly within a day. One message in a hundred takes longer than the detector allows for.
       delayHours: () => (random.next() < 0.01 ? random.int(25, 60) : random.int(1, 20)),
@@ -64,6 +74,19 @@ function makeHoldings(random: Random): Holding[] {
     }
   }
   return holdings
+}
+
+/** One or two investments that cannot move, and a customer who sells, leaves or cancels. */
+function makeSnag(random: Random): { holdings: Holding[]; accountType: AccountType; answer: Answer } {
+  const assets = random.pick<Asset[]>([['ELMF'], ['ELMF'], ['FIRG'], ['ELMF', 'FIRG']])
+  const holdings = assets.map((asset) => ({ asset, amount: BigInt(random.int(1_000, 5_000_000)) }))
+  const accountType = random.pick<AccountType>(['NON_REGISTERED', 'TFSA', 'RRSP'])
+  if (random.next() < 0.1) return { holdings, accountType, answer: 'cancel' }
+  return {
+    holdings, accountType,
+    answer: Object.fromEntries(assets.map((asset) =>
+      [asset, asset === 'ELMF' && random.next() < 0.6 ? 'sell' : 'leave'])),
+  }
 }
 
 function makeFault(type: FaultType, random: Random): Fault {

@@ -4,8 +4,8 @@ import type { Queue } from '../src/server/queue.ts'
 import type { TransferView } from '../src/server/view.ts'
 import type { DecisionResult } from '../src/recon/reconcile.ts'
 import type { FaultType } from '../src/transfer/faults.ts'
-import { formatTime, messageName, STATE_NAMES } from '../src/format.ts'
-import { STATES, type MessageType, type State } from '../src/transfer/stateMachine.ts'
+import { ACCOUNT_NAMES, formatTime, messageName, STATE_NAMES } from '../src/format.ts'
+import { STEPS, stepOf, type MessageType, type State } from '../src/transfer/stateMachine.ts'
 import { api } from './api.ts'
 import { Books, Entries } from './Books.tsx'
 import { Breaks, type Decide } from './Breaks.tsx'
@@ -29,6 +29,8 @@ function describe(line: TransferView['activity'][number]): string {
     case 'state_changed': return `Moved to ${STATE_NAMES[detail as State]}`
     case 'message_ignored': return `Ignored a repeated ${message()}`
     case 'message_postponed': return `Postponed a ${message()} that came too early`
+    case 'customer_asked': return `Asked the customer what to do with ${detail}`
+    case 'customer_decided': return `${actor} chose: ${detail}`
     case 'break_opened': return `Break found: ${detail}`
     case 'break_cleared': return 'Break cleared because the books changed'
     case 'break_first_approval': return `${actor} approved, and a second person is needed: ${detail}`
@@ -111,8 +113,8 @@ export function App() {
   }
 
   const post = (path: string, body: object) => run(async () => setView(await api<TransferView>(path, body)))
-  const newTransfer = () => run(async () => {
-    window.location.hash = String((await api<TransferView>('/transfers', {})).id)
+  const newTransfer = (snag: boolean) => run(async () => {
+    window.location.hash = String((await api<TransferView>('/transfers', { snag })).id)
   })
   const busyWeek = () => run(async () => {
     setQueue(await api<Queue>('/busy-week', {}))
@@ -141,10 +143,14 @@ export function App() {
         : current ? (
           <main>
             <Heading view={current} customer={address.customer} />
-            {address.customer ? <Customer name={current.customer} view={current.customerView} /> : (
+            {address.customer ? (
+              <Customer key={current.id} name={current.customer} view={current.customerView} busy={busy}
+                answer={(answer) => post(`/transfers/${current.id}/answer`, { answer })} />
+            ) : (
               <>
                 <Timeline view={current} />
                 <Simulation view={current} busy={busy} post={post} />
+                {current.impediments.length > 0 && <CannotMove view={current} />}
                 <div className="columns">
                   <div>
                     <Breaks key={current.id} breaks={current.breaks} actor={actor} busy={busy} decide={decide} aiWording={aiWording} />
@@ -169,14 +175,36 @@ function Heading({ view, customer }: { view: TransferView; customer: boolean }) 
       <div>
         <a className="back" href="#">All transfers</a>
         <h1>{view.customer}</h1>
-        <p>Moving from Northgate to Harbour</p>
+        <p>{ACCOUNT_NAMES[view.accountType]}, moving from Northgate to Harbour</p>
       </div>
-      <DeadlineText deadline={view.deadline} />
+      <DeadlineText deadline={view.deadline} state={view.state} />
       <nav className="tabs" aria-label="Views">
         <a href={`#${view.id}`} aria-current={customer ? undefined : 'page'}>Operations</a>
         <a href={`#${view.id}/customer`} aria-current={customer ? 'page' : undefined}>What the customer sees</a>
       </nav>
     </div>
+  )
+}
+
+/** What stands in the way, and what the customer said about it. Staff can read this but not choose. */
+function CannotMove({ view }: { view: TransferView }) {
+  const waiting = view.state === 'AWAITING_CUSTOMER'
+  return (
+    <section className="cannot-move" aria-labelledby="cannot-title">
+      <h2 id="cannot-title">Cannot move as it is</h2>
+      <ul>
+        {view.impediments.map((item) => (
+          <li key={item.asset}>
+            <strong>{item.name}<small>{item.amount}</small></strong>
+            <span>{item.reason}</span>
+            <span className={item.choice ? 'chosen' : 'quiet'}>
+              {item.choice ? `Customer’s choice: ${item.options.find((o) => o.choice === item.choice)!.label}` : 'No answer yet'}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {waiting && <p>Only the customer can decide. <a href={`#${view.id}/customer`}>Answer as {view.customer}</a></p>}
+    </section>
   )
 }
 
@@ -216,18 +244,21 @@ function outcomeMessage(result: DecisionResult | { outcome: 'reopened' }): strin
 }
 
 function Timeline({ view }: { view: TransferView }) {
-  const current = STATES.indexOf(view.state)
+  const current = stepOf(view.state)
   const troubled = view.breaks.some((b) => b.status === 'open' || b.status === 'rejected')
   return (
     <section className="timeline" aria-label="Progress">
       <ol>
-        {STATES.map((state, i) => (
-          <li key={state} aria-current={i === current ? 'step' : undefined}
-            className={i < current || view.state === 'COMPLETED' ? 'done' : i === current ? (troubled ? 'trouble' : 'current') : ''}>
+        {STEPS.map((step, i) => {
+          const state = i === current ? view.state : step // the customer's decision and cancelling happen at a step
+          return (
+          <li key={step} aria-current={i === current ? 'step' : undefined}
+            className={i < current || view.state === 'COMPLETED' ? 'done' : i === current ? (troubled ? 'trouble' : state === 'AWAITING_CUSTOMER' ? 'waiting' : 'current') : ''}>
             <strong>{STATE_NAMES[state]}</strong>
             <span>{i <= current && view.reached[state] ? formatTime(view.reached[state]) : ''}</span>
           </li>
-        ))}
+          )
+        })}
       </ol>
     </section>
   )
@@ -238,6 +269,7 @@ function Simulation({ view, busy, post }: {
 }) {
   const { next, faults, deliveriesSent } = view.simulation
   const clock = (to: string) => post(`/transfers/${view.id}/clock`, { to })
+  const cancelled = view.state === 'CANCELLED'
   const waiting = FAULTS.filter(([type]) => faults.some((f) => f.type === type && f.status === 'waiting'))
   return (
     <section className="simulation" aria-labelledby="sim-title">
@@ -252,13 +284,13 @@ function Simulation({ view, busy, post }: {
       </div>
       <div>
         <h3>Make something go wrong</h3>
-        <p>{waiting.length > 0
+        <p>{cancelled ? 'This move was cancelled, so nothing more will be sent' : waiting.length > 0
           ? `Will happen: ${waiting.map(([, name]) => name.toLowerCase()).join(', ')}`
           : deliveriesSent ? 'Everything has been sent, so only two of these can still happen' : 'Choose any, then run'}</p>
         <div className="buttons">
           {FAULTS.map(([type, name]) => (
             <button key={type}
-              disabled={busy || waiting.some(([t]) => t === type) || (deliveriesSent && BEFORE_DELIVERY.includes(type))}
+              disabled={busy || cancelled || waiting.some(([t]) => t === type) || (deliveriesSent && BEFORE_DELIVERY.includes(type))}
               onClick={() => post(`/transfers/${view.id}/faults`, { type })}>{name}</button>
           ))}
         </div>

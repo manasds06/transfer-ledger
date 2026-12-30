@@ -5,6 +5,7 @@ import { inTx, type Pool, type Tx } from '../db.ts'
 import { move, postEntry } from '../ledger/ledger.ts'
 import { applyFaults, demoFault, saveFault, type Fault, type FaultType } from './faults.ts'
 import { handle, ROUTES, type Incoming, type Outgoing } from './handlers.ts'
+import type { AccountType } from './impediments.ts'
 import { decide, type MessageType, type ProtocolMessage } from './stateMachine.ts'
 import { addHours, lockTransfer, setState, type Transfer } from './transfers.ts'
 
@@ -21,13 +22,13 @@ export type Holding = { asset: Asset; amount: bigint }
 
 export async function createTransfer(
   pool: Pool,
-  options: { customer: string; holdings: Holding[]; startsAt: Date; faults?: Fault[] },
+  options: { customer: string; holdings: Holding[]; startsAt: Date; faults?: Fault[]; accountType?: AccountType },
   network = steadyNetwork,
 ): Promise<number> {
   return inTx(pool, async (tx) => {
     const { rows } = await tx.query<{ id: number }>(
-      `INSERT INTO transfers (customer_name, waiting_since, sim_now) VALUES ($1, $2, $2) RETURNING id`,
-      [options.customer, options.startsAt])
+      `INSERT INTO transfers (customer_name, waiting_since, sim_now, account_type) VALUES ($1, $2, $2, $3) RETURNING id`,
+      [options.customer, options.startsAt, options.accountType ?? 'NON_REGISTERED'])
     const transfer = await lockTransfer(tx, rows[0]!.id)
     for (const { asset, amount } of options.holdings) {
       await postEntry(tx, {
@@ -129,6 +130,10 @@ async function receive(tx: Tx, transfer: Transfer, message: Incoming, network: N
 
   const replies = await handle(tx, transfer, message)
   if (decision.kind === 'move') await setState(tx, transfer, decision.to)
+  if (message.type === 'ASSET_LIST') {
+    const undecided = await tx.query('SELECT 1 FROM impediments WHERE transfer_id = $1 AND choice IS NULL', [transfer.id])
+    if (undecided.rowCount) await setState(tx, transfer, 'AWAITING_CUSTOMER')
+  }
   await send(tx, transfer, replies, network)
   return 'handled'
 }

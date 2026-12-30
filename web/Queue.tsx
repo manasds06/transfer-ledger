@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { formatDay, STATE_NAMES } from '../src/format.ts'
 import type { Need, Queue, QueueRow } from '../src/server/queue.ts'
-import { STATES } from '../src/transfer/stateMachine.ts'
+import { STEPS, stepOf, type State } from '../src/transfer/stateMachine.ts'
 
 const NEED: Record<Need, string> = {
   approval: 'Review the fix',
@@ -9,15 +9,18 @@ const NEED: Record<Need, string> = {
   investigation: 'Investigate',
 }
 
+const DONE: State[] = ['COMPLETED', 'CANCELLED']
+
 const FILTERS = {
   waiting: { name: 'Needs a person', has: (row: QueueRow) => row.need !== null },
-  moving: { name: 'Moving', has: (row: QueueRow) => row.need === null && row.state !== 'COMPLETED' },
-  finished: { name: 'Finished', has: (row: QueueRow) => row.need === null && row.state === 'COMPLETED' },
+  moving: { name: 'Moving', has: (row: QueueRow) => row.need === null && !DONE.includes(row.state) && row.state !== 'AWAITING_CUSTOMER' },
+  customer: { name: 'With the customer', has: (row: QueueRow) => row.need === null && row.state === 'AWAITING_CUSTOMER' },
+  finished: { name: 'Finished', has: (row: QueueRow) => row.need === null && DONE.includes(row.state) },
   all: { name: 'All', has: () => true },
 }
 type Filter = keyof typeof FILTERS
 
-type Props = { queue: Queue; busy: boolean; newTransfer: () => void; busyWeek: () => void }
+type Props = { queue: Queue; busy: boolean; newTransfer: (snag: boolean) => void; busyWeek: () => void }
 
 /** Every transfer, with the ones that need a person first. */
 export function QueuePage({ queue, busy, newTransfer, busyWeek }: Props) {
@@ -36,7 +39,8 @@ export function QueuePage({ queue, busy, newTransfer, busyWeek }: Props) {
         </div>
         <div className="buttons">
           <button disabled={busy} onClick={busyWeek}>Add a busy week</button>
-          <button className="primary" disabled={busy} onClick={newTransfer}>New transfer</button>
+          <button disabled={busy} onClick={() => newTransfer(true)}>New transfer with a snag</button>
+          <button className="primary" disabled={busy} onClick={() => newTransfer(false)}>New transfer</button>
         </div>
       </div>
 
@@ -67,13 +71,13 @@ function Row({ row }: { row: QueueRow }) {
     <tr>
       <th scope="row"><a href={`#${row.id}`}>{row.customer}</a><small>Transfer {row.id}</small></th>
       <td className="wrong">
-        {first?.title ?? <span className="quiet">Nothing</span>}
+        {first?.title ?? <span className="quiet">{row.state === 'AWAITING_CUSTOMER' ? 'Something cannot move' : 'Nothing'}</span>}
         {others.length > 0 && <small>and {others.length} more</small>}
       </td>
       <td className="num money">{row.value}</td>
       <td><Track state={row.state} troubled={row.need !== null} /><small>{STATE_NAMES[row.state]}</small></td>
-      <td><DeadlineText deadline={row.deadline} /></td>
-      <td>{row.need ? <span className="next">{NEED[row.need]}</span> : <span className="quiet">None</span>}
+      <td><DeadlineText deadline={row.deadline} state={row.state} /></td>
+      <td>{row.need ? <span className="next">{NEED[row.need]}</span> : <span className="quiet">{row.state === 'AWAITING_CUSTOMER' ? 'Customer to choose' : 'None'}</span>}
         {row.need === 'second_approval' && signer && <small>{signer} approved</small>}</td>
     </tr>
   )
@@ -81,15 +85,19 @@ function Row({ row }: { row: QueueRow }) {
 
 /** Six marks from Northgate's blue to Harbour's green, filled as far as the transfer has got. */
 function Track({ state, troubled }: { state: QueueRow['state']; troubled: boolean }) {
-  const current = STATES.indexOf(state)
+  const current = stepOf(state)
   return (
     <span className={`track${troubled ? ' troubled' : ''}`} aria-hidden="true">
-      {STATES.map((s, i) => <i key={s} className={i < current || state === 'COMPLETED' ? 'done' : i === current ? 'here' : ''} />)}
+      {STEPS.map((s, i) => <i key={s} className={i < current || state === 'COMPLETED' ? 'done' : i === current ? 'here' : ''} />)}
     </span>
   )
 }
 
-export function DeadlineText({ deadline }: { deadline: QueueRow['deadline'] }) {
+export function DeadlineText({ deadline, state }: { deadline: QueueRow['deadline']; state: State }) {
+  if (!deadline) {
+    return state === 'CANCELLED' ? <span className="deadline">Cancelled<small>No deadline</small></span>
+      : <span className="deadline">Clock not running<small>Starts when the customer has chosen</small></span>
+  }
   const { step, due, status } = deadline
   const text = {
     on_track: `Due ${formatDay(due)}`, due_soon: `Due ${formatDay(due)}`, late: `Late, was due ${formatDay(due)}`,

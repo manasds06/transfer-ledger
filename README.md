@@ -1,6 +1,6 @@
 # Transfer Ledger
 
-When a customer moves an investment account from one brokerage to another, the two firms' books can end up disagreeing: a delivery is lost, a message is booked twice, a dividend lands in the old account. Transfer Ledger simulates those moves on a double-entry ledger. It finds out when and why the books stop matching, puts the problems in a queue by deadline and value, and proposes corrections that people have to approve.
+When a customer moves an investment account from one brokerage to another, the two firms' books can end up disagreeing: a delivery is lost, a message is booked twice, a dividend lands in the old account. Transfer Ledger simulates those moves on a double-entry ledger. It asks the customer when something cannot move, finds out when and why the books stop matching, puts the problems in a queue by deadline and value, and proposes corrections that people have to approve.
 
 ![The work queue: transfers that need a person, with what is wrong, the money out of place and the deadline](docs/queue.png)
 
@@ -34,11 +34,14 @@ The first start sets up two dozen made-up transfers.
 1. **The queue.** Open the transfer marked **Second approval**. It is worth more than $5,000, and Tom has already approved the fix.
 2. **Two people.** Switch **Acting as** to Tom: he cannot approve twice. Switch back to Priya, approve, and watch the books agree again. The wrong entry is still there under **All ledger entries**, next to its reversal.
 3. **The customer.** Open **What the customer sees** on a transfer with a problem. It never shows a number that is in doubt.
-4. **Break one yourself.** Press **New transfer**, then **Garble a quantity**, then **Run until something happens**.
+4. **A snag.** Press **New transfer with a snag**, then **Run until something happens**. Two investments cannot move. Follow the link to answer as the customer: sell, leave behind or cancel, each with what it would mean.
+5. **Break one yourself.** Press **New transfer**, then **Garble a quantity**, then **Run until something happens**.
 
 | One transfer, its problem and the proposed fix | The same transfer on the customer's phone |
 |---|---|
 | ![A wrong booking, its evidence, the proposed fix and the audit trail](docs/transfer.png) | ![Plain progress steps, with amounts in doubt marked as being checked](docs/customer.png) |
+
+<img src="docs/decision.png" width="390" alt="The customer is asked what to do with a fund that cannot move, with what each choice would mean">
 
 ### Optional: AI wording
 
@@ -54,14 +57,14 @@ Each request sends that one (made-up) explanation to the Claude API and is bille
 
 ## How well it works
 
-`npm run eval` plays 1,200 seeded transfers through the real code and database: 300 without faults, 500 with one and 400 with two or three.
+`npm run eval` plays 1,500 seeded transfers through the real code and database: 300 without faults, 500 with one, 400 with two or three, and 300 in which something cannot move and the customer sells it, leaves it or cancels.
 
 | Measure | Result |
 |---|---|
-| Faults noticed | 97.2% (1457 of 1499) |
-| Faults given the right cause | 95.8% (1436 of 1499) |
-| Fault-free transfers with a false alarm | 4.7% (14 of 300) |
-| Books exactly right after approving the fixes | 100% (1200 of 1200) |
+| Faults noticed | 97.4% (1737 of 1783) |
+| Faults given the right cause | 96.2% (1715 of 1783) |
+| Fault-free transfers with a false alarm | 5.7% (23 of 406) |
+| Books exactly right after approving the fixes | 100% (1500 of 1500) |
 
 The misses are mostly pairs of faults that cancel each other out. The false alarms come mainly from messages that are slower than the detector allows for. [The full report](docs/evaluation.md) breaks this down and lists seeds to replay. These numbers describe this simulation, not real transfers.
 
@@ -72,6 +75,7 @@ The misses are mostly pairs of faults that cancel each other out. The false alar
 - **Detection.** A pure function that compares the two sets of books. It reads through a database role that has no access to the injected faults.
 - **Approval.** No correction can exist without an approval record, and from $5,000 up that takes two different people. Postgres refuses anything else. Approving checks the books again first, so double clicks, two approvers and late messages cannot post a fix twice.
 - **Tamper evidence.** Every ledger entry and audit line is hashed together with the one before it. If someone with full database access switches the rules off and edits a record, `npm run verify` names the record.
+- **Snags.** If the new firm cannot take an investment, nothing leaves until the customer has said what to do with it. Postgres refuses to send or sell anything the customer has not agreed to.
 - **Deadlines.** Each step has a due date in clearing days, skipping weekends and market holidays.
 
 [The design note](docs/design.md) explains the choices and what was left out.
@@ -79,7 +83,7 @@ The misses are mostly pairs of faults that cancel each other out. The false alar
 | Folder | What is in it |
 |---|---|
 | `src/ledger` | posting and reversing entries |
-| `src/transfer` | state machine, message handlers, deadlines, simulated network, faults |
+| `src/transfer` | state machine, message handlers, what cannot move and the customer's answer, deadlines, simulated network, faults |
 | `src/recon` | detection, fixes, values, explanations, approval |
 | `src/eval` | scenario generator and scoring |
 | `src/server`, `web` | API, queue, customer's view and screens |
@@ -102,4 +106,5 @@ The tests include property-based checks of the ledger rules, and run against rea
 - There is no sign-in. "Acting as" is a menu, so the audit trail is only as honest as the person using it.
 - Both firms' books sit in one database, and Northgate's record of what it sent is assumed to be right.
 - The record chain shows that something was changed, not who did it. Someone who rewrote the whole chain could only be caught by comparing its last hash with a copy kept elsewhere, which this project does not keep.
-- One kind of transfer only: the whole account, one currency, no rejections, no cost basis.
+- One currency and no cost basis, so the customer is told that a sale may be taxed but not how much.
+- Which investments cannot move is a fixed list, and sales happen at once at a fixed price.
