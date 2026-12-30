@@ -3,6 +3,7 @@ import type { Asset } from '../assets.ts'
 import { audit } from '../audit.ts'
 import { inTx, type Pool, type Tx } from '../db.ts'
 import { move, postEntry } from '../ledger/ledger.ts'
+import { dueOnEntering } from './deadlines.ts'
 import { applyFaults, demoFault, saveFault, type Fault, type FaultType } from './faults.ts'
 import { handle, ROUTES, type Incoming, type Outgoing } from './handlers.ts'
 import type { AccountType } from './impediments.ts'
@@ -27,8 +28,8 @@ export async function createTransfer(
 ): Promise<number> {
   return inTx(pool, async (tx) => {
     const { rows } = await tx.query<{ id: number }>(
-      `INSERT INTO transfers (customer_name, waiting_since, sim_now, account_type) VALUES ($1, $2, $2, $3) RETURNING id`,
-      [options.customer, options.startsAt, options.accountType ?? 'NON_REGISTERED'])
+      `INSERT INTO transfers (customer_name, waiting_since, sim_now, account_type, due_at) VALUES ($1, $2, $2, $3, $4) RETURNING id`,
+      [options.customer, options.startsAt, options.accountType ?? 'NON_REGISTERED', dueOnEntering('REQUESTED', options.startsAt)])
     const transfer = await lockTransfer(tx, rows[0]!.id)
     for (const { asset, amount } of options.holdings) {
       await postEntry(tx, {

@@ -4,7 +4,7 @@ import { inTx, type Pool } from '../db.ts'
 import { getBalances, type Account, type Broker, type EntryKind } from '../ledger/ledger.ts'
 import type { Explanation } from '../recon/explain.ts'
 import type { Step } from '../recon/fix.ts'
-import { deadlineFor, whenReached, type Deadline } from '../transfer/deadlines.ts'
+import { deadlineFor, type Deadline } from '../transfer/deadlines.ts'
 import type { FaultType } from '../transfer/faults.ts'
 import { describeChoice, explainReason, type AccountType, type Choice, type Impediment } from '../transfer/impediments.ts'
 import { stepOf, type MessageType, type ProtocolMessage, type State } from '../transfer/stateMachine.ts'
@@ -86,7 +86,7 @@ export async function viewTransfer(pool: Pool, id: number): Promise<TransferView
     // One snapshot, so the balances, breaks and entries on screen belong together.
     await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
     const { rows: [transfer] } = await tx.query(
-      'SELECT customer_name, account_type, state, sim_now FROM transfers WHERE id = $1', [id])
+      'SELECT customer_name, account_type, state, sim_now, due_at, settled_at FROM transfers WHERE id = $1', [id])
     if (!transfer) throw new NotFound(`There is no transfer ${id}`)
     const state: State = transfer.state
 
@@ -123,7 +123,7 @@ export async function viewTransfer(pool: Pool, id: number): Promise<TransferView
     for (const { state: entered, at } of changes) {
       if (entered !== 'LIST_CONFIRMED' || !reached[entered]) reached[entered] = at.toISOString()
     }
-    const deadline = deadlineFor(state, whenReached(changes), transfer.sim_now)
+    const deadline = deadlineFor(transfer)
     const deliveriesSent = stepOf(state) >= stepOf('DELIVERING')
     const impediments: ImpedimentView[] = found.rows.map((item) => ({
       asset: item.asset, name: ASSETS[item.asset].name, choice: item.choice,

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import pg from 'pg'
 import { expect, it } from 'vitest'
 import { DATABASE_URL, dropDatabase, openDatabase, openPool } from '../src/db.ts'
+import { createBusyWeek } from '../src/demo.ts'
 import { START } from './helpers.ts'
 
 it('upgrades a database from the first version and keeps its data', async () => {
@@ -29,6 +30,27 @@ it('upgrades a database from the first version and keeps its data', async () => 
       expect(chain.rows).toEqual([{ links: 1, problem: null }]) // older records join the chain too
       await pool.end()
     }
+  } finally {
+    await dropDatabase(name)
+  }
+})
+
+it('works out the deadlines of transfers that already exist as the code would', async () => {
+  const name = `test_${randomUUID().slice(0, 8)}`
+  const read = async (pool: pg.Pool) => (await pool.query('SELECT id, due_at, settled_at FROM transfers ORDER BY id')).rows
+  try {
+    const pool = await openDatabase(name)
+    await createBusyWeek(pool)
+    const byCode = await read(pool)
+    // Take the last migration away again, then let it run on this data.
+    await pool.query(`ALTER TABLE transfers DROP COLUMN due_at, DROP COLUMN settled_at;
+      DROP INDEX transfers_by_name; DELETE FROM migrations WHERE name = '006_volume.sql'`)
+    await pool.end()
+    const upgraded = await openDatabase(name)
+    expect(await read(upgraded)).toEqual(byCode)
+    expect(byCode.filter((row) => row.due_at)).not.toHaveLength(0)
+    expect(byCode.filter((row) => row.settled_at)).not.toHaveLength(0)
+    await upgraded.end()
   } finally {
     await dropDatabase(name)
   }

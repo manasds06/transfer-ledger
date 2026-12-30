@@ -25,7 +25,7 @@ afterAll(async () => {
 
 const post = (path: string, body: unknown) => priya.post(path, body)
 const get = async (path: string): Promise<TransferView> => (await priya.get(path)).body
-const getQueue = async (): Promise<Queue> => (await priya.get('/transfers')).body
+const getQueue = async (query = ''): Promise<Queue> => (await priya.get(`/transfers${query}`)).body
 
 describe('who may do what', () => {
   it('shows nothing to someone who has not signed in', async () => {
@@ -126,21 +126,25 @@ describe('the api', () => {
     const approve = () => post(`/breaks/${view.breaks[0]!.id}/decision`, { decision: 'approve' })
     expect((await approve()).body).toEqual({ outcome: 'first_approval' })
 
-    const queue: Queue = await getQueue()
-    const mine = queue.rows.filter((row) => [small, large, fine].includes(row.id))
+    const queue = await getQueue()
+    const finished = await getQueue('?show=finished')
+    const mine = [...queue.rows, ...finished.rows].filter((row) => [small, large, fine].includes(row.id))
     expect(mine.map((row) => [row.id, row.need, row.value])).toEqual([
       [large, 'second_approval', '$9,888.00'], [small, 'approval', '$1,480.35'], [fine, null, null]])
     expect(mine[0]!.breaks[0]!.signedBy).toEqual(['Priya Nair'])
     expect(mine[2]!.deadline?.status).toBe('met')
-    expect(queue.totals.waiting).toBe(queue.rows.filter((row) => row.need).length)
+    expect(queue.rows.every((row) => row.need !== null)).toBe(true)
+    expect(queue.totals.waiting).toBe(queue.rows.length)
   })
 
   it('fills the queue with a busy week whose records all check out', async () => {
-    const before: Queue = await getQueue()
+    const before = await getQueue()
     const { status, body } = await post('/busy-week', {})
     expect(status).toBe(201)
-    expect(body.rows.length - before.rows.length).toBe(24)
-    expect(body.totals.waiting).toBeGreaterThan(before.totals.waiting)
+    expect(body).toEqual({ added: 24 })
+    const after = await getQueue()
+    expect(after.counts.all - before.counts.all).toBe(24)
+    expect(after.totals.waiting).toBeGreaterThan(before.totals.waiting)
     const checks = await db.pool.query('SELECT v.problem FROM transfers t, verify_chain(t.id) v')
     expect(checks.rows.every((row) => row.problem === null)).toBe(true)
   })
@@ -152,7 +156,7 @@ describe('the api', () => {
     expect(asked.customerView.headline).toBe('We need a decision from you')
     expect(asked.customerView.question!.map((q) => [q.name, q.options.map((o) => o.choice)])).toEqual([
       ['Elm Growth Fund', ['sell', 'leave', 'cancel']], ['Fir Term Deposit', ['leave', 'cancel']]])
-    const queue: Queue = await getQueue()
+    const queue = await getQueue('?show=customer')
     expect(queue.rows.find((row) => row.id === id)).toMatchObject({ need: null, deadline: null }) // staff cannot act
 
     const customer = await app.as('customer', id)
@@ -182,6 +186,9 @@ describe('the api', () => {
     expect((await post('/breaks/1/decision', { decision: 'reject', reason: ' ' })).status).toBe(400)
     expect((await priya.send(`/transfers/${id}/clock`, { method: 'POST', body: '{"to":"next_day"}' })).status).toBe(400)
     expect((await priya.get('/nothing')).status).toBe(404)
+    for (const query of ['show=nope', 'page=0', 'page=1.5', 'page=99999999', 'find=a&find=b', `find=${'x'.repeat(81)}`, 'find=%00']) {
+      expect((await priya.get(`/transfers?${query}`)).status).toBe(400)
+    }
   })
 
   it('refuses faults that can no longer happen', async () => {

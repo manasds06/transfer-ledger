@@ -11,7 +11,7 @@ import { injectDemoFault } from '../transfer/simulator.ts'
 import { NotFound } from '../transfer/transfers.ts'
 import type { CustomerView } from './customer.ts'
 import { limiter } from './limits.ts'
-import { readQueue } from './queue.ts'
+import { readQueue, SHOWS, type QueueRequest } from './queue.ts'
 import { viewTransfer } from './view.ts'
 import { DemoFull, type Person, type Visit, type Visits } from './visits.ts'
 
@@ -40,12 +40,20 @@ function oneOf<T extends string>(value: unknown, allowed: readonly T[], what: st
   return value as T
 }
 
+/** Which part of the queue to show: ?show=waiting&page=1&find=maya, all optional. */
+function queueRequest({ show = 'waiting', page = '1', find = '' }: Request['query']): QueueRequest {
+  if (typeof page !== 'string' || !/^[1-9]\d{0,6}$/.test(page)) throw new BadRequest('That page is not valid')
+  if (typeof find !== 'string' || find.length > 80 || find.includes('\0')) throw new BadRequest('Search for up to 80 characters')
+  return { show: oneOf(show, SHOWS, 'show'), page: Number(page), find }
+}
+
 /** The customer of one transfer or, if none is named, one who has a decision to make. */
 async function findCustomer(pool: Pool, transfer: unknown): Promise<Person> {
   if (transfer !== undefined && !Number.isInteger(transfer)) throw new BadRequest('That transfer is not valid')
-  const { rows: [found] } = await pool.query(
-    `SELECT id, customer_name AS name FROM transfers WHERE $1::bigint IS NULL OR id = $1
-     ORDER BY state = 'AWAITING_CUSTOMER' DESC, id DESC LIMIT 1`, [transfer ?? null])
+  const find = async (where: string, values: unknown[] = []) => (await pool.query(
+    `SELECT id, customer_name AS name FROM transfers WHERE ${where} ORDER BY id DESC LIMIT 1`, values)).rows[0]
+  const found = transfer !== undefined ? await find('id = $1::bigint', [transfer])
+    : await find(`state = 'AWAITING_CUSTOMER'`) ?? await find('true')
   if (!found) throw new NotFound('There is no such customer')
   return { role: 'customer', name: found.name, transferId: found.id }
 }
@@ -69,7 +77,7 @@ type Options = {
 
 export function createApp(visits: Visits, options: Options = {}) {
   const { webFolder, reword, demo } = options
-  const mostTransfers = demo ? 80 : 300 // the queue shows them all
+  const mostTransfers = demo ? 80 : Infinity // each visitor's copy takes up room on the host
   const app = express()
   app.disable('x-powered-by')
   if (demo) app.set('trust proxy', demo.proxies) // so that req.ip is the visitor and not the host's proxy
@@ -150,7 +158,9 @@ export function createApp(visits: Visits, options: Options = {}) {
     res.json(await ownTransfer(pool, transferId))
   })
 
-  app.get('/api/transfers', async (_req, res) => { res.json(await readQueue(staff(res).pool)) })
+  app.get('/api/transfers', async (req, res) => {
+    res.json(await readQueue(staff(res).pool, queueRequest(req.query)))
+  })
 
   app.post('/api/transfers', async (req, res) => {
     const { pool } = staff(res)
@@ -164,7 +174,7 @@ export function createApp(visits: Visits, options: Options = {}) {
     const { rows } = await pool.query('SELECT count(*)::int AS n FROM transfers')
     if (rows[0].n + BUSY_WEEK_SIZE > mostTransfers) throw new Full('There are already enough transfers to look at')
     await createBusyWeek(pool)
-    res.status(201).json(await readQueue(pool))
+    res.status(201).json({ added: BUSY_WEEK_SIZE })
   })
 
   app.get('/api/transfers/:id', async (req, res) => { res.json(await viewTransfer(staff(res).pool, idOf(req))) })
