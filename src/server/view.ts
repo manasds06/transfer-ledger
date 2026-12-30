@@ -4,9 +4,11 @@ import { inTx, type Pool } from '../db.ts'
 import { getBalances, type Account, type Broker, type EntryKind } from '../ledger/ledger.ts'
 import type { Explanation } from '../recon/explain.ts'
 import type { Step } from '../recon/fix.ts'
+import { deadlineFor, type Deadline } from '../transfer/deadlines.ts'
 import type { FaultType } from '../transfer/faults.ts'
 import { STATES, type MessageType, type ProtocolMessage, type State } from '../transfer/stateMachine.ts'
 import { NotFound } from '../transfer/transfers.ts'
+import { customerView, type CustomerView } from './customer.ts'
 
 /* What the screen shows. Amounts are already formatted text, so the browser does no arithmetic. */
 
@@ -26,6 +28,9 @@ export type BreakView = {
   type: FaultType | 'UNEXPLAINED'
   status: 'open' | 'rejected' | 'fixed' | 'cleared'
   explanation: Explanation
+  value: string | null       // money out of place
+  approvalsNeeded: number
+  signedBy: string[]         // approvals so far
   fix: null
     | { kind: 'post'; steps: (Omit<Step, 'amount'> & { amount: string })[] }
     | { kind: 'resend'; message: ProtocolMessage }
@@ -49,7 +54,8 @@ export type TransferView = {
   state: State
   now: string
   reached: Partial<Record<State, string>>
-  customerMessage: string
+  customerView: CustomerView
+  deadline: Omit<Deadline, 'due'> & { due: string }
   books: BookRow[]
   breaks: BreakView[]
   entries: EntryView[]
@@ -60,16 +66,6 @@ export type TransferView = {
     faults: { id: number; type: FaultType; status: 'waiting' | 'applied' }[]
     deliveriesSent: boolean
   }
-}
-
-export type TransferSummary = { id: number; customer: string; state: State; unsolved: number }
-
-export async function listTransfers(pool: Pool): Promise<TransferSummary[]> {
-  const { rows } = await pool.query(
-    `SELECT id, customer_name AS customer, state,
-       (SELECT count(*)::int FROM breaks b WHERE b.transfer_id = t.id AND b.status IN ('open', 'rejected')) AS "unsolved"
-     FROM transfers t ORDER BY id DESC LIMIT 100`)
-  return rows
 }
 
 export async function viewTransfer(pool: Pool, id: number): Promise<TransferView> {
@@ -83,6 +79,8 @@ export async function viewTransfer(pool: Pool, id: number): Promise<TransferView
 
     const breaks = await tx.query(
       `SELECT b.id, b.type, b.asset, b.status, b.explanation, b.fix, b.detected_at AS "detectedAt",
+         b.value_cents AS cents, b.approvals_needed AS "approvalsNeeded",
+         ARRAY(SELECT signed_by FROM signoffs s WHERE s.break_id = b.id AND s.round = b.round ORDER BY signed_at) AS "signedBy",
          (SELECT json_build_object('by', a.actor, 'detail', a.detail) FROM audit_log a
           WHERE a.break_id = b.id AND a.action IN ('break_approved', 'break_rejected')
           ORDER BY a.id DESC LIMIT 1) AS decision
@@ -101,19 +99,26 @@ export async function viewTransfer(pool: Pool, id: number): Promise<TransferView
     const { rows: [records] } = await tx.query('SELECT links, problem, head FROM verify_chain($1)', [id])
     const faults = await tx.query('SELECT id, type, status FROM faults WHERE transfer_id = $1 ORDER BY id', [id])
 
-    const reached: Partial<Record<State, string>> = {}
+    const reached: Partial<Record<State, string>> = {}    // the latest time in each state
+    const firstReached: Partial<Record<State, Date>> = {} // deadlines count from the first
     for (const line of activity.rows.toReversed()) {
-      if (line.action === 'transfer_created') reached.REQUESTED = line.at
-      if (line.action === 'state_changed') reached[line.detail as State] = line.at
+      const entered = line.action === 'transfer_created' ? 'REQUESTED'
+        : line.action === 'state_changed' ? line.detail as State : null
+      if (!entered) continue
+      reached[entered] = line.at
+      firstReached[entered] ??= line.at
     }
+    const deadline = deadlineFor(firstReached, transfer.sim_now)
     const deliveriesSent = STATES.indexOf(state) >= STATES.indexOf('DELIVERING')
     const unsolved = breaks.rows.filter((b) => b.status === 'open' || b.status === 'rejected')
+    const books = bookRows(await getBalances(tx, id), deliveriesSent, new Set(unsolved.map((b) => b.asset)))
     return {
       id, customer: transfer.customer_name, state, now: transfer.sim_now, reached,
-      customerMessage: customerMessage(state, unsolved.map((b) => b.type)),
-      books: bookRows(await getBalances(tx, id), deliveriesSent, new Set(unsolved.map((b) => b.asset))),
-      breaks: breaks.rows.map(({ asset: _asset, fix, ...b }) => ({
+      books, deadline: { ...deadline, due: deadline.due.toISOString() },
+      customerView: customerView(state, unsolved.map((b) => b.type), books, reached, deadline),
+      breaks: breaks.rows.map(({ asset: _asset, fix, cents, ...b }) => ({
         ...b,
+        value: cents === null ? null : `$${formatAmount(cents, 'CAD')}`,
         fix: fix?.kind === 'post'
           ? { ...fix, steps: fix.steps.map((s: { amount: string; asset: Asset }) =>
               ({ ...s, amount: formatAmount(BigInt(s.amount), s.asset) })) }
@@ -159,30 +164,4 @@ function bookRows(balances: Balances, deliveriesSent: boolean, broken: Set<Asset
       difference: formatAmount(sent - received, asset),
     }
   })
-}
-
-/** What the customer would be told: plain, true, and with no internal terms. */
-export function customerMessage(state: State, breakTypes: string[]): string {
-  const hasBreaks = breakTypes.length > 0
-  if (hasBreaks && breakTypes.every((type) => type === 'LATE_DIVIDEND')) {
-    return 'A dividend was paid to your old account at Northgate. We are moving it to Harbour, and you do not need to do anything.'
-  }
-  switch (state) {
-    case 'REQUESTED':
-    case 'ACCEPTED':
-    case 'LIST_CONFIRMED':
-      return hasBreaks
-        ? 'Your move is taking longer than usual. We are following it up with Northgate. Your account is still there, unchanged.'
-        : 'We have asked Northgate for your account. Nothing has moved yet.'
-    case 'DELIVERING':
-      return hasBreaks
-        ? 'Your move is taking longer than usual. We are following it up with Northgate.'
-        : 'Your cash and shares are on their way from Northgate.'
-    case 'RECONCILING':
-      return hasBreaks
-        ? 'Something in your account does not match what Northgate sent. We are correcting it, and you do not need to do anything.'
-        : 'We are checking that everything has arrived.'
-    case 'COMPLETED':
-      return 'Your move is finished. Everything is now at Harbour.'
-  }
 }

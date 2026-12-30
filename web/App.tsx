@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ANALYSTS } from '../src/analysts.ts'
-import type { TransferSummary, TransferView } from '../src/server/view.ts'
+import type { Queue } from '../src/server/queue.ts'
+import type { TransferView } from '../src/server/view.ts'
 import type { DecisionResult } from '../src/recon/reconcile.ts'
 import type { FaultType } from '../src/transfer/faults.ts'
 import { formatTime, messageName, STATE_NAMES } from '../src/format.ts'
@@ -8,6 +9,8 @@ import { STATES, type MessageType, type State } from '../src/transfer/stateMachi
 import { api } from './api.ts'
 import { Books, Entries } from './Books.tsx'
 import { Breaks, type Decide } from './Breaks.tsx'
+import { Customer } from './Customer.tsx'
+import { DeadlineText, QueuePage } from './Queue.tsx'
 
 const FAULTS: [FaultType, string][] = [
   ['MISSING_POSITION', 'Lose a delivery'],
@@ -35,11 +38,16 @@ function describe(line: TransferView['activity'][number]): string {
   }
 }
 
-const idInUrl = () => Number(window.location.hash.slice(1)) || null
+/** The address is '' for the queue, '#12' for a transfer and '#12/customer' for its customer's view. */
+function readAddress() {
+  const [id, page] = window.location.hash.slice(1).split('/')
+  return { id: Number(id) || null, customer: page === 'customer' }
+}
 
 export function App() {
-  const [transfers, setTransfers] = useState<TransferSummary[]>([])
+  const [queue, setQueue] = useState<Queue | null>(null)
   const [view, setView] = useState<TransferView | null>(null)
+  const [address, setAddress] = useState(readAddress)
   const [actor, setActor] = useState(() => sessionStorage.getItem('actor') ?? ANALYSTS[0]!)
   const [notice, setNotice] = useState<{ text: string; bad: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -47,20 +55,17 @@ export function App() {
   const working = useRef(false)   // set at once, unlike state, so a double click cannot slip through
   const changes = useRef(0)       // lets a slow background refresh notice that it is out of date
 
-  const show = useCallback((next: TransferView) => {
-    if (idInUrl() !== next.id) window.history.replaceState(null, '', `#${next.id}`)
-    setView(next)
-  }, [])
-
   const refresh = useCallback(async () => {
     const before = changes.current
-    const list = await api<TransferSummary[]>('/transfers')
-    const id = idInUrl() ?? list[0]?.id
-    const next = id ? await api<TransferView>(`/transfers/${id}`) : null
-    if (changes.current !== before) return
-    setTransfers(list)
-    if (next) show(next)
-  }, [show])
+    const { id } = readAddress()
+    if (id) {
+      const next = await api<TransferView>(`/transfers/${id}`)
+      if (changes.current === before) setView(next)
+    } else {
+      const next = await api<Queue>('/transfers')
+      if (changes.current === before) setQueue(next)
+    }
+  }, [])
 
   // Load, then keep up with whatever other people do.
   useEffect(() => {
@@ -68,7 +73,13 @@ export function App() {
     const load = () => refresh().then(
       () => { if (failed) { failed = false; setNotice(null) } },
       (err: Error) => { failed = true; setNotice({ text: err.message, bad: true }) })
-    const onHash = () => { changes.current++; void load() }
+    const onHash = () => {
+      changes.current++
+      setAddress(readAddress())
+      setNotice(null)
+      window.scrollTo(0, 0)
+      void load()
+    }
     void load()
     const timer = setInterval(() => { if (!document.hidden && !working.current) void load() }, 4000)
     window.addEventListener('hashchange', onHash)
@@ -99,22 +110,22 @@ export function App() {
     }
   }
 
-  const post = (path: string, body: object) => run(async () => show(await api<TransferView>(path, body)))
+  const post = (path: string, body: object) => run(async () => setView(await api<TransferView>(path, body)))
+  const newTransfer = () => run(async () => {
+    window.location.hash = String((await api<TransferView>('/transfers', {})).id)
+  })
+  const busyWeek = () => run(async () => {
+    setQueue(await api<Queue>('/busy-week', {}))
+    return 'Added 24 made-up transfers from the past nine days.'
+  })
   const decide: Decide = (id, decision, reason) => run(async () =>
     outcomeMessage(await api<DecisionResult | { outcome: 'reopened' }>(`/breaks/${id}/decision`, { actor, decision, reason })))
 
+  const current = view?.id === address.id ? view : null // not the one we just left
   return (
     <>
       <header className="top">
-        <h1>Transfer Ledger</h1>
-        <label>Transfer
-          <select value={view?.id ?? ''} onChange={(e) => { window.location.hash = e.target.value }}>
-            {transfers.map((t) => (
-              <option key={t.id} value={t.id}>{t.id}: {t.customer}{t.unsolved > 0 ? ` (${t.unsolved} to resolve)` : ''}</option>
-            ))}
-          </select>
-        </label>
-        <button disabled={busy} onClick={() => post('/transfers', {})}>New transfer</button>
+        <a className="name" href="#">Transfer Ledger</a>
         <label>Acting as
           <select value={actor} onChange={(e) => { setActor(e.target.value); sessionStorage.setItem('actor', e.target.value) }}>
             {ANALYSTS.map((name) => <option key={name}>{name}</option>)}
@@ -124,33 +135,69 @@ export function App() {
 
       <div role="status" className={notice ? `notice${notice.bad ? ' bad' : ''}` : ''}>{notice?.text}</div>
 
-      {view ? (
-        <main>
-          <Timeline view={view} />
-          <Simulation view={view} busy={busy} post={post} />
-          <div className="columns">
-            <div>
-              <Breaks key={view.id} breaks={view.breaks} actor={actor} busy={busy} decide={decide} aiWording={aiWording} />
-              <Books rows={view.books} />
-              <Entries entries={view.entries} />
-            </div>
-            <section aria-labelledby="activity-title" className="activity">
-              <h2 id="activity-title">Audit trail</h2>
-              <ol>
-                {view.activity.map((line) => (
-                  <li key={line.id}>
-                    <time>{formatTime(line.at)}</time>
-                    <p>{describe(line)}</p>
-                  </li>
-                ))}
-              </ol>
-            </section>
-          </div>
-        </main>
-      ) : !notice && <p className="loading">Loading the transfer</p>}
+      {address.id === null
+        ? queue ? <QueuePage queue={queue} busy={busy} newTransfer={newTransfer} busyWeek={busyWeek} />
+          : !notice && <p className="loading">Loading the queue</p>
+        : current ? (
+          <main>
+            <Heading view={current} customer={address.customer} />
+            {address.customer ? <Customer name={current.customer} view={current.customerView} /> : (
+              <>
+                <Timeline view={current} />
+                <Simulation view={current} busy={busy} post={post} />
+                <div className="columns">
+                  <div>
+                    <Breaks key={current.id} breaks={current.breaks} actor={actor} busy={busy} decide={decide} aiWording={aiWording} />
+                    <Books rows={current.books} />
+                    <Entries entries={current.entries} />
+                  </div>
+                  <Trail view={current} />
+                </div>
+              </>
+            )}
+          </main>
+        ) : !notice && <p className="loading">Loading the transfer</p>}
 
       <footer>Northgate, Harbour, the customers and all amounts are made up. Times are simulated, in UTC.</footer>
     </>
+  )
+}
+
+function Heading({ view, customer }: { view: TransferView; customer: boolean }) {
+  return (
+    <div className="lead">
+      <div>
+        <a className="back" href="#">All transfers</a>
+        <h1>{view.customer}</h1>
+        <p>Moving from Northgate to Harbour</p>
+      </div>
+      <DeadlineText deadline={view.deadline} />
+      <nav className="tabs" aria-label="Views">
+        <a href={`#${view.id}`} aria-current={customer ? undefined : 'page'}>Operations</a>
+        <a href={`#${view.id}/customer`} aria-current={customer ? 'page' : undefined}>What the customer sees</a>
+      </nav>
+    </div>
+  )
+}
+
+function Trail({ view }: { view: TransferView }) {
+  const { links, problem, head } = view.records
+  return (
+    <section aria-labelledby="activity-title" className="activity">
+      <h2 id="activity-title">Audit trail</h2>
+      <p className={problem ? 'seal broken' : 'seal'}>
+        <strong>{problem ? 'These records were changed' : `All ${links} records check out`}</strong>
+        {problem ?? <span title={head ?? undefined}>No sign of a change since they were written. Seal {head?.slice(0, 8)}</span>}
+      </p>
+      <ol>
+        {view.activity.map((line) => (
+          <li key={line.id}>
+            <time>{formatTime(line.at)}</time>
+            <p>{describe(line)}</p>
+          </li>
+        ))}
+      </ol>
+    </section>
   )
 }
 
@@ -173,7 +220,6 @@ function Timeline({ view }: { view: TransferView }) {
   const troubled = view.breaks.some((b) => b.status === 'open' || b.status === 'rejected')
   return (
     <section className="timeline" aria-label="Progress">
-      <h2>{view.customer}’s account, Northgate to Harbour</h2>
       <ol>
         {STATES.map((state, i) => (
           <li key={state} aria-current={i === current ? 'step' : undefined}
@@ -183,7 +229,6 @@ function Timeline({ view }: { view: TransferView }) {
           </li>
         ))}
       </ol>
-      <p><strong>What the customer sees:</strong> {view.customerMessage}</p>
     </section>
   )
 }

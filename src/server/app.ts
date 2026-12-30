@@ -1,16 +1,20 @@
 import express, { type NextFunction, type Request, type Response } from 'express'
 import { ANALYSTS } from '../analysts.ts'
 import type { Pool } from '../db.ts'
-import { createDemoTransfer } from '../demo.ts'
+import { BUSY_WEEK_SIZE, createBusyWeek, createDemoTransfer } from '../demo.ts'
 import { approveBreak, rejectBreak, reopenBreak } from '../recon/reconcile.ts'
 import type { Reworder } from '../recon/reword.ts'
 import { nextMessage, passTime, runUntilAttention } from '../service.ts'
 import { FaultNotPossible, type FaultType } from '../transfer/faults.ts'
 import { injectDemoFault } from '../transfer/simulator.ts'
 import { NotFound } from '../transfer/transfers.ts'
-import { listTransfers, viewTransfer } from './view.ts'
+import { readQueue } from './queue.ts'
+import { viewTransfer } from './view.ts'
 
 class BadRequest extends Error {}
+class Full extends Error {}
+
+const MOST_TRANSFERS = 300 // the queue shows them all
 
 const FAULTS: FaultType[] =
   ['MISSING_POSITION', 'DUPLICATE_MESSAGE', 'WRONG_QUANTITY', 'LATE_DIVIDEND', 'STUCK_TRANSFER']
@@ -39,10 +43,19 @@ export function createApp(pool: Pool, options: { webFolder?: string; reword?: Re
 
   app.get('/api/settings', (_req, res) => { res.json({ aiWording: reword !== undefined }) })
 
-  app.get('/api/transfers', async (_req, res) => { res.json(await listTransfers(pool)) })
+  app.get('/api/transfers', async (_req, res) => { res.json(await readQueue(pool)) })
 
   app.post('/api/transfers', async (_req, res) => {
+    const { rows } = await pool.query('SELECT count(*)::int AS n FROM transfers')
+    if (rows[0].n >= MOST_TRANSFERS) throw new Full('There are already enough transfers to look at')
     res.status(201).json(await viewTransfer(pool, await createDemoTransfer(pool)))
+  })
+
+  app.post('/api/busy-week', async (_req, res) => {
+    const { rows } = await pool.query('SELECT count(*)::int AS n FROM transfers')
+    if (rows[0].n + BUSY_WEEK_SIZE > MOST_TRANSFERS) throw new Full('There are already enough transfers to look at')
+    await createBusyWeek(pool)
+    res.status(201).json(await readQueue(pool))
   })
 
   app.get('/api/transfers/:id', async (req, res) => { res.json(await viewTransfer(pool, idOf(req))) })
@@ -92,7 +105,7 @@ export function createApp(pool: Pool, options: { webFolder?: string; reword?: Re
   app.use((err: Error & { status?: number }, _req: Request, res: Response, _next: NextFunction) => {
     const status = err instanceof NotFound ? 404
       : err instanceof BadRequest ? 400
-      : err instanceof FaultNotPossible ? 409
+      : err instanceof FaultNotPossible || err instanceof Full ? 409
       : err.status ?? 500 // express.json sets a status for malformed bodies
     if (status >= 500) console.error(err)
     res.status(status).json({ error: status >= 500 ? 'Something went wrong on the server. Check where things stand before trying again.' : err.message })
