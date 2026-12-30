@@ -54,6 +54,7 @@ export type TransferView = {
   breaks: BreakView[]
   entries: EntryView[]
   activity: { id: number; actor: string; action: AuditAction; detail: string; at: string }[]
+  records: { links: number; problem: string | null; head: string | null } // see db/migrations/003
   simulation: {
     next: { type: MessageType; at: string } | null
     faults: { id: number; type: FaultType; status: 'waiting' | 'applied' }[]
@@ -97,6 +98,7 @@ export async function viewTransfer(pool: Pool, id: number): Promise<TransferView
     const next = await tx.query(
       `SELECT m.type, w.arrives_at AS at FROM wire w JOIN messages m ON m.id = w.message_id
        WHERE w.transfer_id = $1 AND w.status = 'queued' ORDER BY w.arrives_at, w.id LIMIT 1`, [id])
+    const { rows: [records] } = await tx.query('SELECT links, problem, head FROM verify_chain($1)', [id])
     const faults = await tx.query('SELECT id, type, status FROM faults WHERE transfer_id = $1 ORDER BY id', [id])
 
     const reached: Partial<Record<State, string>> = {}
@@ -129,6 +131,7 @@ export async function viewTransfer(pool: Pool, id: number): Promise<TransferView
         }),
       })),
       activity: activity.rows,
+      records,
       simulation: { next: next.rows[0] ?? null, faults: faults.rows, deliveriesSent },
     }
   })
