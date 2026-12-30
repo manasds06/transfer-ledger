@@ -200,6 +200,7 @@ What would slow down next:
 | Node runs the TypeScript directly | No server build step. |
 | Numbered SQL files for migrations | Existing data survives an upgrade, and 30 lines replace a tool. A test upgrades a database from the first version. |
 | Plain SQL through `pg`, no ORM | The constraints are the point, so they should be visible. |
+| Black and white screens with one yellow | It works like a highlighter on a printed ledger. Yellow marks only what does not match or is waiting for an answer, always next to words that say so. |
 
 Left out: passwords, a transfer refused by the old firm, cost basis, currency conversion and trade settlement.
 
