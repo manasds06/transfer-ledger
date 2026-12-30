@@ -15,40 +15,44 @@ const VERDICT: Record<BookRow['status'], (row: BookRow) => string> = {
   },
 }
 
+export const Books = ({ rows }: { rows: BookRow[] }) => (
+  <section aria-labelledby="books-title">
+    <h2 id="books-title">Both sets of books</h2>
+    <BooksSheet rows={rows} />
+  </section>
+)
+
 /** Both firms' books, mirrored around the column that says whether they agree. */
-export function Books({ rows }: { rows: BookRow[] }) {
+export function BooksSheet({ rows }: { rows: BookRow[] }) {
   return (
-    <section aria-labelledby="books-title">
-      <h2 id="books-title">Both sets of books</h2>
-      <div className="scroll">
-        <table className="books">
-          <thead>
-            <tr>
-              <td rowSpan={2} />
-              <th colSpan={2} scope="colgroup" className="north">Northgate, sending</th>
-              <th rowSpan={2} scope="col" className="spine">Do they agree?</th>
-              <th colSpan={2} scope="colgroup" className="harbour">Harbour, receiving</th>
+    <div className="scroll sheet">
+      <table className="books">
+        <thead>
+          <tr>
+            <td rowSpan={2} />
+            <th colSpan={2} scope="colgroup" className="north">Northgate, sending</th>
+            <th rowSpan={2} scope="col" className="spine">Do they agree?</th>
+            <th colSpan={2} scope="colgroup" className="harbour">Harbour, receiving</th>
+          </tr>
+          <tr>
+            <th scope="col">Still holds</th><th scope="col">Sent</th>
+            <th scope="col" className="left">Received</th><th scope="col" className="left">Now holds</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.asset} className={row.status}>
+              <th scope="row">{row.asset}<small>{row.name}</small></th>
+              <td>{row.northgateHolds}</td>
+              <td>{row.northgateSent}</td>
+              <td className="spine">{VERDICT[row.status](row)}</td>
+              <td className="left">{row.harbourReceived}</td>
+              <td className="left">{row.harbourHolds}</td>
             </tr>
-            <tr>
-              <th scope="col">Still holds</th><th scope="col">Sent</th>
-              <th scope="col" className="left">Received</th><th scope="col" className="left">Now holds</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.asset}>
-                <th scope="row">{row.asset}<small>{row.name}</small></th>
-                <td>{row.northgateHolds}</td>
-                <td>{row.northgateSent}</td>
-                <td className={`spine ${row.status}`}>{VERDICT[row.status](row)}</td>
-                <td className="left">{row.harbourReceived}</td>
-                <td className="left">{row.harbourHolds}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </section>
+          ))}
+        </tbody>
+      </table>
+    </div>
   )
 }
 

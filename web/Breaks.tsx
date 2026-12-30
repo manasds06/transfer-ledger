@@ -49,7 +49,7 @@ function OpenBreak({ item, actor, busy, decide, aiWording }: { item: BreakView }
       <header>
         <h3>{explanation.title}</h3>
         <p>{TYPE[item.type]}, found {formatTime(item.detectedAt)}</p>
-        {item.value && <p className="value">{item.value}<small>out of place</small></p>}
+        {item.value && <p className="value"><mark>{item.value}</mark><small>out of place</small></p>}
       </header>
       <div className="why">
         <Reason breakId={item.id} explanation={explanation} aiWording={aiWording} />

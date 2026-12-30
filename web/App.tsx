@@ -92,7 +92,7 @@ export function App() {
   return (
     <>
       <header className="top">
-        <a className="name" href="#">Transfer Ledger</a>
+        <a className="name" href="#"><Logo />Transfer Ledger</a>
         {person && (
           <div className="who">
             <span>{person.name}<small>{person.role === 'analyst' ? 'Harbour staff' : 'Customer'}</small></span>
@@ -112,6 +112,14 @@ export function App() {
     </>
   )
 }
+
+/** Two ledgers side by side, with one line highlighted across both. */
+const Logo = () => (
+  <svg viewBox="0 0 16 16" aria-hidden="true">
+    <path d="M0 1h7v14H0zM9 1h7v14H9z" />
+    <path fill="var(--marker)" d="M2 6h3v4H2zM11 6h3v4h-3z" />
+  </svg>
+)
 
 type StaffProps = {
   name: string; aiWording: boolean; busy: boolean; run: Run; onError: (err: Error | null) => void; signIn: SignInAs
@@ -221,8 +229,8 @@ function CannotMove({ view, busy, signIn }: { view: TransferView; busy: boolean;
           <li key={item.asset}>
             <strong>{item.name}<small>{item.amount}</small></strong>
             <span>{item.reason}</span>
-            <span className={item.choice ? 'chosen' : 'quiet'}>
-              {item.choice ? `Customer’s choice: ${item.options.find((o) => o.choice === item.choice)!.label}` : 'No answer yet'}
+            <span className={item.choice ? 'chosen' : ''}>
+              {item.choice ? `Customer’s choice: ${item.options.find((o) => o.choice === item.choice)!.label}` : <mark>No answer yet</mark>}
             </span>
           </li>
         ))}
@@ -277,8 +285,8 @@ function Timeline({ view }: { view: TransferView }) {
           const state = i === current ? view.state : step // the customer's decision and cancelling happen at a step
           return (
           <li key={step} aria-current={i === current ? 'step' : undefined}
-            className={i < current || view.state === 'COMPLETED' ? 'done' : i === current ? (troubled ? 'trouble' : state === 'AWAITING_CUSTOMER' ? 'waiting' : 'current') : ''}>
-            <strong>{STATE_NAMES[state]}</strong>
+            className={i < current || view.state === 'COMPLETED' ? 'done' : undefined}>
+            <strong>{i === current && (troubled || state === 'AWAITING_CUSTOMER') ? <mark>{STATE_NAMES[state]}</mark> : STATE_NAMES[state]}</strong>
             <span>{i <= current && view.reached[state] ? formatTime(view.reached[state]) : ''}</span>
           </li>
           )

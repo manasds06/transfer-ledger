@@ -86,11 +86,11 @@ export function Customer({ name, view, busy, answer, signIn }: {
         )}
         <h2>What this page never does</h2>
         <ul>
-          <li><strong>Show a number in doubt.</strong> While the books disagree, it shows what Northgate sent and says it is being checked.</li>
-          <li><strong>Decide for them.</strong> Nothing is sold or left behind unless the customer says so. They see what each choice means first.</li>
-          <li><strong>Go quiet.</strong> The message changes as soon as a problem is found, before anyone has fixed it.</li>
-          <li><strong>Promise too early.</strong> There is no date until Northgate has confirmed the account, and none once that date has passed.</li>
-          <li><strong>Use internal words.</strong> No breaks, clearing or reversals.</li>
+          <li><strong>Show a number in doubt</strong> While the books disagree, it shows what Northgate sent and says it is being checked.</li>
+          <li><strong>Decide for them</strong> Nothing is sold or left behind unless the customer says so. They see what each choice means first.</li>
+          <li><strong>Go quiet</strong> The message changes as soon as a problem is found, before anyone has fixed it.</li>
+          <li><strong>Promise too early</strong> There is no date until Northgate has confirmed the account, and none once that date has passed.</li>
+          <li><strong>Use internal words</strong> No breaks, clearing or reversals.</li>
         </ul>
       </aside>
     </div>

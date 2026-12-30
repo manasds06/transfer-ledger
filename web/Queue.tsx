@@ -30,7 +30,7 @@ export function QueuePage({ queue, busy, show, find, setShow, setFind, setPage, 
         <div>
           <h1>{waiting === 0 ? 'Nothing needs you' : `${count(waiting)} ${waiting === 1 ? 'transfer needs' : 'transfers need'} a person`}</h1>
           <p>
-            {waiting === 0 ? 'Every set of books agrees, or is still on its way.' : value !== '$0.00' && `${value} is out of place. `}
+            {waiting === 0 ? 'Every set of books agrees, or is still on its way.' : value !== '$0.00' && <><mark>{value}</mark> is out of place. </>}
             {late > 0 && `${count(late)} ${late === 1 ? 'transfer is' : 'transfers are'} past the deadline.`}
           </p>
         </div>
@@ -84,7 +84,7 @@ function Row({ row }: { row: QueueRow }) {
         {others.length > 0 && <small>and {others.length} more</small>}
       </td>
       <td className="num money">{row.value}</td>
-      <td><Track state={row.state} troubled={row.need !== null} /><small>{STATE_NAMES[row.state]}</small></td>
+      <td><Track state={row.state} /><small>{STATE_NAMES[row.state]}</small></td>
       <td><DeadlineText deadline={row.deadline} state={row.state} /></td>
       <td>{row.need ? <span className="next">{NEED[row.need]}</span> : <span className="quiet">{row.state === 'AWAITING_CUSTOMER' ? 'Customer to choose' : 'None'}</span>}
         {row.need === 'second_approval' && signer && <small>{signer} approved</small>}</td>
@@ -92,11 +92,11 @@ function Row({ row }: { row: QueueRow }) {
   )
 }
 
-/** Six marks from Northgate's blue to Harbour's green, filled as far as the transfer has got. */
-function Track({ state, troubled }: { state: QueueRow['state']; troubled: boolean }) {
+/** Six marks, one for each stage, filled as far as the transfer has got. */
+function Track({ state }: { state: State }) {
   const current = stepOf(state)
   return (
-    <span className={`track${troubled ? ' troubled' : ''}`} aria-hidden="true">
+    <span className="track" aria-hidden="true">
       {STEPS.map((s, i) => <i key={s} className={i < current || state === 'COMPLETED' ? 'done' : i === current ? 'here' : ''} />)}
     </span>
   )
