@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { listDatabases, openDatabase, type Pool } from '../db.ts'
+import { DATABASE_NAME, listDatabases, openDatabase, type Pool } from '../db.ts'
 import { createBusyWeek } from '../demo.ts'
 import { createReworder } from '../recon/reword.ts'
 import { createApp } from './app.ts'
@@ -40,9 +40,9 @@ const every = (ms: number, work: () => Promise<void>) =>
 async function openVisits(): Promise<Visits> {
   await once(listDatabases)
   if (!DEMO) {
-    const pool = await openDatabase('transfer_ledger')
+    const pool = await openDatabase(DATABASE_NAME)
     await prepare(pool)
-    const visits = await sharedVisits('transfer_ledger_visits', pool)
+    const visits = await sharedVisits(`${DATABASE_NAME}_visits`, pool)
     every(24 * HOUR, visits.cleanUp)
     return visits
   }

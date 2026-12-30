@@ -7,6 +7,9 @@ export type Tx = pg.PoolClient
 export const DATABASE_URL =
   process.env.DATABASE_URL ?? 'postgres://postgres:ledger@127.0.0.1:55432/postgres'
 
+/** Which set of books to use. `npm run scale` makes another one. */
+export const DATABASE_NAME = process.env.LEDGER_DB ?? 'transfer_ledger'
+
 // Read bigint columns as BigInt, never as a rounded number.
 pg.types.setTypeParser(pg.types.builtins.INT8, BigInt)
 
