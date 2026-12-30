@@ -68,6 +68,20 @@ Each request sends that one (made-up) explanation to the Claude API and is bille
 
 The misses are mostly pairs of faults that cancel each other out. The false alarms come mainly from messages that are slower than the detector allows for. [The full report](docs/evaluation.md) breaks this down and lists seeds to replay. These numbers describe this simulation, not real transfers.
 
+### With 50,000 transfers
+
+`npm run scale -- --transfers 50000` plays that many through the real code, then times it. This was on a laptop (Apple M5, with Postgres in a container limited to 3 cores):
+
+| Measure | Result |
+|---|---|
+| Size | 50,000 transfers, 1.0 million ledger entries, 1.1 GB |
+| Work queue, first page | half under 17 ms, 95% under 28 ms |
+| Opening one transfer | half under 13 ms, 95% under 74 ms |
+| Checking one transfer after another | 268 a second |
+| Checking every transfer in batches | 7.8 s, or 6,405 a second |
+
+Making the data took 17 minutes, about 48 transfers a second. [The design note](docs/design.md#volume) explains what had to change and what would slow down next.
+
 ## How it works
 
 - **Ledger.** Amounts are integers, every entry balances per asset, and nothing is ever edited. Corrections are new entries. Postgres enforces all of this as well as the code: see [`db/migrations`](db/migrations).
@@ -78,6 +92,7 @@ The misses are mostly pairs of faults that cancel each other out. The false alar
 - **Snags.** If the new firm cannot take an investment, nothing leaves until the customer has said what to do with it. Postgres refuses to send or sell anything the customer has not agreed to.
 - **Sign-in.** The server decides who is acting from a cookie, never from the request, so nobody can sign with another name. Customers can read and answer for their own transfer and nothing else. There are no passwords, because everyone is made up.
 - **Public demo.** With `DEMO=on`, every visitor gets a private copy of the database (about 40 ms to make), which is dropped after they leave.
+- **Nightly check.** `npm run reconcile` compares every transfer's books in batches without locking, then locks and updates only those where something is new. It is safe to stop, repeat or run twice at once.
 - **Deadlines.** Each step has a due date in clearing days, skipping weekends and market holidays.
 
 [The design note](docs/design.md) explains the choices and what was left out.
@@ -88,6 +103,7 @@ The misses are mostly pairs of faults that cancel each other out. The false alar
 | `src/transfer` | state machine, message handlers, what cannot move and the customer's answer, deadlines, simulated network, faults |
 | `src/recon` | detection, fixes, values, explanations, approval |
 | `src/eval` | scenario generator and scoring |
+| `src/scale` | large volumes of transfers, and how long things take with them |
 | `src/server`, `web` | API, sign-in, visitors' copies, queue, customer's view and screens |
 | `db/migrations` | tables, and the rules Postgres enforces |
 
@@ -99,6 +115,8 @@ npm test           # needs the database running
 npm run eval       # under a minute
 npm run verify     # recomputes the record chain of your local data
 npm run eval -- --seed 393
+npm run reconcile  # checks the books of every transfer in your local data
+npm run scale      # makes 3,000 transfers in a separate database and times them, in about a minute
 ```
 
 The tests include property-based checks of the ledger rules, and run against real Postgres in throwaway databases.
@@ -108,5 +126,6 @@ The tests include property-based checks of the ledger rules, and run against rea
 - Sign-in has roles but no passwords: anyone can choose to be anyone. A real firm would connect its own staff and customer sign-in at that point.
 - Both firms' books sit in one database, and Northgate's record of what it sent is assumed to be right.
 - The record chain shows that something was changed, not who did it. Someone who rewrote the whole chain could only be caught by comparing its last hash with a copy kept elsewhere, which this project does not keep.
+- The volume figures are from one laptop and simulated transfers, with a few requests at a time. They are not a claim about production load.
 - One currency and no cost basis, so the customer is told that a sale may be taxed but not how much.
 - Which investments cannot move is a fixed list, and sales happen at once at a fixed price.
