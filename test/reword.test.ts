@@ -1,12 +1,14 @@
 import Anthropic from '@anthropic-ai/sdk'
+import { randomUUID } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Explanation } from '../src/recon/explain.ts'
 import { createReworder, problemWith } from '../src/recon/reword.ts'
-import { createApp } from '../src/server/app.ts'
+import { dropDatabase } from '../src/db.ts'
+import { sharedVisits } from '../src/server/visits.ts'
 import { runUntilAttention } from '../src/service.ts'
-import { getBreaks, newTransfer, useTestDatabase } from './helpers.ts'
+import { getBreaks, newTransfer, serve, useTestDatabase } from './helpers.ts'
 
 const explanation: Explanation = {
   title: '4.55 BRCH shares booked instead of 45.5',
@@ -117,16 +119,16 @@ describe('through the api', () => {
     const before = await everything()
 
     reply = { text: 'The quantity probably changed on the way to Harbour.' }
-    const server = createApp(db.pool, on ? { reword: createReworder(client) } : {}).listen(0, '127.0.0.1')
-    await new Promise((resolve) => server.once('listening', resolve))
-    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`
-    const post = (path: string) => fetch(base + path, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
-    })
-    expect(await (await fetch(`${base}/settings`)).json()).toEqual({ aiWording: on })
-    expect(await (await post(`/breaks/${found!.id}/wording`)).json()).toMatchObject({ source: on ? 'ai' : 'template' })
-    expect((await post('/breaks/999999/wording')).status).toBe(404)
-    server.close()
+    const control = `test_${randomUUID().slice(0, 8)}_visits`
+    const visits = await sharedVisits(control, db.pool)
+    const app = await serve(visits, on ? { reword: createReworder(client) } : {})
+    const priya = await app.as('Priya Nair')
+    expect((await priya.get('/session')).body.aiWording).toBe(on)
+    expect((await priya.post(`/breaks/${found!.id}/wording`, {})).body).toMatchObject({ source: on ? 'ai' : 'template' })
+    expect((await priya.post('/breaks/999999/wording', {})).status).toBe(404)
+    await app.close()
+    await visits.close()
+    await dropDatabase(control)
 
     expect(requests).toHaveLength(on ? 1 : 0)
     expect(await everything()).toEqual(before)

@@ -86,7 +86,7 @@ Harbour checks the asset list as it arrives. Two made-up investments cannot move
 
 - **What was offered is stored** with the answer (`impediments`), so it is on record later. The answer is also in the audit trail, and so in the record chain.
 - **One answer counts.** Answering locks the transfer first, so a double click or a second device is told there is nothing left to decide.
-- **Staff can see the question but not answer it.** There is no sign-in, so this is only as strong as the page. The API does not check who is asking.
+- **Staff can see the question but not answer it.** The API refuses anyone who is not signed in as that customer.
 - **Tax wording depends on the account type.** A sale inside a TFSA or RRSP is not taxed; in a non-registered account it may be. No amount is given, because there is no cost basis.
 
 ## Reconciliation
@@ -140,6 +140,35 @@ A transfer that settled on time stays on time if a dividend turns up later.
 
 `src/server/customer.ts` turns the same data into what the owner should see. It has five rules: never sell or leave anything behind without an answer, never show an amount in doubt as final, change the message as soon as a problem is found, give no date before one is known, and use no internal words. While the books disagree it shows what Northgate sent, marked as being checked.
 
+## Who is acting
+
+Choosing a person starts a **visit**: a random token in a cookie that scripts cannot read, with only its hash stored. The server looks up the person for every request. The name on an approval comes from there and never from the request, so sending someone else's name does nothing.
+
+| Role | May do |
+|---|---|
+| Staff | see everything, decide on breaks, run the simulation |
+| Customer | see their own page and answer the question on it |
+
+There are no passwords. Every person is invented and a visitor is meant to play all of them, so a password would protect nothing and would mean handling real people's secrets. What is real is everything after that point.
+
+## The public demo
+
+With `DEMO=on`, each visitor gets a **database of their own**, copied from a prepared one with `CREATE DATABASE ... TEMPLATE`.
+
+| Alternative | Why not |
+|---|---|
+| A visitor column on every table | Every query would have to remember to filter by it, and one that forgot would leak. |
+| Deleting a visitor's rows afterwards | The ledger refuses deletes, on purpose. Dropping the whole copy needs no exception to that. |
+
+- Copies are dropped two hours after the visitor was last seen. At most 40 exist at once. When full, one that has been idle for 15 minutes makes room, and otherwise new visitors are asked to come back.
+- Making and dropping copies happens one at a time. After a crash, copies that belong to nobody are dropped at the next start.
+- One address may start 10 copies an hour and send 240 requests a minute. These counts are in memory, so they assume a single server.
+- It runs as an ordinary database owner, since hosted databases do not hand out superusers. A test does exactly that.
+
+The prepared original is made again once a day, because its dates are relative to the day it was made.
+
+Measured on a laptop with all 40 copies made and 36 visitors active for 20 seconds, each making about three requests a second: half the requests took under 13 ms and 95% under 72 ms, with 188 MB of memory for the server and 387 MB of disk for the databases.
+
 ## Main choices
 
 | Choice | Why |
@@ -152,7 +181,7 @@ A transfer that settled on time stays on time if a dividend turns up later.
 | Numbered SQL files for migrations | Existing data survives an upgrade, and 30 lines replace a tool. A test upgrades a database from the first version. |
 | Plain SQL through `pg`, no ORM | The constraints are the point, so they should be visible. |
 
-Left out: sign-in, a transfer refused by the old firm, cost basis, currency conversion and trade settlement.
+Left out: passwords, a transfer refused by the old firm, cost basis, currency conversion and trade settlement.
 
 ## Optional AI wording
 

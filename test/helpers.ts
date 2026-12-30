@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto'
+import type { AddressInfo } from 'node:net'
 import { afterAll, beforeAll, expect } from 'vitest'
 import { dropDatabase, openDatabase, type Pool, type Tx } from '../src/db.ts'
 import { approveBreak } from '../src/recon/reconcile.ts'
+import { createApp } from '../src/server/app.ts'
+import type { Visits } from '../src/server/visits.ts'
 import type { Fault } from '../src/transfer/faults.ts'
 import { createTransfer, type Holding, type Network } from '../src/transfer/simulator.ts'
 
@@ -87,4 +90,36 @@ export async function approveFully(pool: Pool, breakId: number, network?: Networ
   const first = await approveBreak(pool, breakId, 'Priya', network)
   if (first.outcome === 'first_approval') return approveBreak(pool, breakId, 'Tom', network)
   return first
+}
+
+/** Serves the app on a free port. `as` makes a client with its own cookie, signed in as that person. */
+export async function serve(visits: Visits, options?: Parameters<typeof createApp>[1]) {
+  const server = createApp(visits, options).listen(0, '127.0.0.1')
+  await new Promise((resolve) => server.once('listening', resolve))
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`
+  const client = () => {
+    let cookie = ''
+    const send = async (path: string, init: RequestInit = {}) => {
+      const res = await fetch(base + path, { ...init, headers: { ...init.headers, cookie } })
+      const set = res.headers.get('set-cookie')
+      if (set) cookie = set.split(';')[0]!
+      return { status: res.status, body: await res.json(), setCookie: set }
+    }
+    return {
+      get: (path: string) => send(path),
+      post: (path: string, body: unknown, headers: Record<string, string> = {}) => send(path, {
+        method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+      }),
+      send,
+    }
+  }
+  return {
+    base, client,
+    async as(person: string, transfer?: number) {
+      const c = client()
+      expect((await c.post('/session', { as: person, transfer })).status).toBe(200)
+      return c
+    },
+    close: () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections() }),
+  }
 }

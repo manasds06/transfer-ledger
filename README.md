@@ -31,10 +31,10 @@ The first start sets up two dozen made-up transfers.
 
 ## A two-minute tour
 
-1. **The queue.** Open the transfer marked **Second approval**. It is worth more than $5,000, and Tom has already approved the fix.
-2. **Two people.** Switch **Acting as** to Tom: he cannot approve twice. Switch back to Priya, approve, and watch the books agree again. The wrong entry is still there under **All ledger entries**, next to its reversal.
+1. **The queue.** Choose **Priya Nair**, then open the transfer marked **Second approval**. It is worth more than $5,000, and Tom has already approved the fix.
+2. **Two people.** Press **Switch person** and become Tom: he cannot approve twice. Switch back to Priya, approve, and watch the books agree again. The wrong entry is still there under **All ledger entries**, next to its reversal.
 3. **The customer.** Open **What the customer sees** on a transfer with a problem. It never shows a number that is in doubt.
-4. **A snag.** Press **New transfer with a snag**, then **Run until something happens**. Two investments cannot move. Follow the link to answer as the customer: sell, leave behind or cancel, each with what it would mean.
+4. **A snag.** Press **New transfer with a snag**, then **Run until something happens**. Two investments cannot move. Staff cannot answer for the customer, so sign in as them: sell, leave behind or cancel, each with what it would mean.
 5. **Break one yourself.** Press **New transfer**, then **Garble a quantity**, then **Run until something happens**.
 
 | One transfer, its problem and the proposed fix | The same transfer on the customer's phone |
@@ -76,6 +76,8 @@ The misses are mostly pairs of faults that cancel each other out. The false alar
 - **Approval.** No correction can exist without an approval record, and from $5,000 up that takes two different people. Postgres refuses anything else. Approving checks the books again first, so double clicks, two approvers and late messages cannot post a fix twice.
 - **Tamper evidence.** Every ledger entry and audit line is hashed together with the one before it. If someone with full database access switches the rules off and edits a record, `npm run verify` names the record.
 - **Snags.** If the new firm cannot take an investment, nothing leaves until the customer has said what to do with it. Postgres refuses to send or sell anything the customer has not agreed to.
+- **Sign-in.** The server decides who is acting from a cookie, never from the request, so nobody can sign with another name. Customers can read and answer for their own transfer and nothing else. There are no passwords, because everyone is made up.
+- **Public demo.** With `DEMO=on`, every visitor gets a private copy of the database (about 40 ms to make), which is dropped after they leave.
 - **Deadlines.** Each step has a due date in clearing days, skipping weekends and market holidays.
 
 [The design note](docs/design.md) explains the choices and what was left out.
@@ -86,7 +88,7 @@ The misses are mostly pairs of faults that cancel each other out. The false alar
 | `src/transfer` | state machine, message handlers, what cannot move and the customer's answer, deadlines, simulated network, faults |
 | `src/recon` | detection, fixes, values, explanations, approval |
 | `src/eval` | scenario generator and scoring |
-| `src/server`, `web` | API, queue, customer's view and screens |
+| `src/server`, `web` | API, sign-in, visitors' copies, queue, customer's view and screens |
 | `db/migrations` | tables, and the rules Postgres enforces |
 
 ## Check it
@@ -103,7 +105,7 @@ The tests include property-based checks of the ledger rules, and run against rea
 
 ## Limits
 
-- There is no sign-in. "Acting as" is a menu, so the audit trail is only as honest as the person using it.
+- Sign-in has roles but no passwords: anyone can choose to be anyone. A real firm would connect its own staff and customer sign-in at that point.
 - Both firms' books sit in one database, and Northgate's record of what it sent is assumed to be right.
 - The record chain shows that something was changed, not who did it. Someone who rewrote the whole chain could only be caught by comparing its last hash with a copy kept elsewhere, which this project does not keep.
 - One currency and no cost basis, so the customer is told that a sale may be taxed but not how much.

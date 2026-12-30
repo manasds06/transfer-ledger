@@ -1,2 +1,2 @@
-/** The people who can approve fixes in the demo. There is no sign-in. */
+/** The staff in the demo. Large fixes need both. */
 export const ANALYSTS = ['Priya Nair', 'Tom Alvarez']

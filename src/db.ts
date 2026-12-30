@@ -36,11 +36,11 @@ export async function inTx<T>(pool: Pool, work: (tx: Tx) => Promise<T>): Promise
   }
 }
 
-async function asAdmin(work: (admin: pg.Client) => Promise<void>) {
+async function asAdmin<T>(work: (admin: pg.Client) => Promise<T>): Promise<T> {
   const admin = new pg.Client({ connectionString: DATABASE_URL })
   await admin.connect()
   try {
-    await work(admin)
+    return await work(admin)
   } finally {
     await admin.end()
   }
@@ -68,14 +68,16 @@ async function migrate(tx: Tx) {
   }
 }
 
-/** Creates the database if it is not there yet, and brings its tables up to date. */
-export async function openDatabase(name: string, options: pg.PoolConfig = {}): Promise<Pool> {
+/** Creates the database if it is not there yet, and brings its tables up to date, unless `setUp` is null. */
+export async function openDatabase(
+  name: string, options: pg.PoolConfig = {}, setUp: ((tx: Tx) => Promise<void>) | null = migrate,
+): Promise<Pool> {
   await asAdmin(async (admin) => {
     const found = await admin.query('SELECT 1 FROM pg_database WHERE datname = $1', [name])
     if (found.rowCount === 0) await admin.query(`CREATE DATABASE ${pg.escapeIdentifier(name)}`)
   })
   const pool = openPool(name, options)
-  await inTx(pool, migrate)
+  if (setUp) await inTx(pool, setUp)
   return pool
 }
 
@@ -83,4 +85,18 @@ export async function dropDatabase(name: string) {
   await asAdmin(async (admin) => {
     await admin.query(`DROP DATABASE IF EXISTS ${pg.escapeIdentifier(name)} WITH (FORCE)`)
   })
+}
+
+/** Copies a whole database, triggers and all. Nobody may be connected to the one being copied. */
+export async function copyDatabase(from: string, to: string) {
+  await asAdmin((admin) =>
+    admin.query(`CREATE DATABASE ${pg.escapeIdentifier(to)} TEMPLATE ${pg.escapeIdentifier(from)}`))
+}
+
+export async function renameDatabase(from: string, to: string) {
+  await asAdmin((admin) => admin.query(`ALTER DATABASE ${pg.escapeIdentifier(from)} RENAME TO ${pg.escapeIdentifier(to)}`))
+}
+
+export async function listDatabases(): Promise<string[]> {
+  return asAdmin(async (admin) => (await admin.query('SELECT datname FROM pg_database')).rows.map((row) => row.datname))
 }
