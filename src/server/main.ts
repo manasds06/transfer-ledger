@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { DATABASE_NAME, listDatabases, openDatabase, type Pool } from '../db.ts'
+import { DATABASE_NAME, DATABASE_URL, listDatabases, openDatabase, type Pool } from '../db.ts'
 import { createBusyWeek } from '../demo.ts'
 import { createReworder } from '../recon/reword.ts'
 import { createApp } from './app.ts'
@@ -38,6 +38,9 @@ const every = (ms: number, work: () => Promise<void>) =>
   setInterval(() => { work().catch((err: Error) => console.error('tidying up failed:', err.message)) }, ms)
 
 async function openVisits(): Promise<Visits> {
+  if (DEMO && new URL(DATABASE_URL).hostname.includes('-pooler')) {
+    throw new Error('Use the direct database address, without -pooler: a pooler stays connected, and Postgres cannot copy a database in use')
+  }
   await once(listDatabases)
   if (!DEMO) {
     const pool = await openDatabase(DATABASE_NAME)
