@@ -62,7 +62,7 @@ export function QueuePage({ queue, busy, show, find, setShow, setFind, setPage, 
           <tbody>{rows.map((row) => <Row key={row.id} row={row} />)}</tbody>
         </table>
       )}
-      {matching > pageSize && (
+      {(matching > pageSize || page > 1) && (
         <nav className="pages" aria-label="Pages">
           <button disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</button>
           <span>{rows.length > 0 && `${count((page - 1) * pageSize + 1)} to ${count((page - 1) * pageSize + rows.length)} of `}{count(matching)}</span>
