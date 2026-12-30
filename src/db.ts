@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import pg from 'pg'
 
 export type Pool = pg.Pool
@@ -46,20 +46,36 @@ async function asAdmin(work: (admin: pg.Client) => Promise<void>) {
   }
 }
 
-/** Creates the database and its tables if they are not there yet. */
+const MIGRATIONS = new URL('../db/migrations/', import.meta.url)
+
+/** Applies each file in db/migrations once, in order. All of them succeed or none do. */
+async function migrate(tx: Tx) {
+  await tx.query('SELECT pg_advisory_xact_lock(1)') // two servers starting at once
+  await tx.query(`CREATE TABLE IF NOT EXISTS migrations (
+    name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`)
+  const applied = await tx.query<{ name: string }>('SELECT name FROM migrations')
+  const done = new Set(applied.rows.map((row) => row.name))
+  // Databases made before this list existed already have the first file.
+  const { rows } = await tx.query(`SELECT to_regclass('transfers') IS NOT NULL AS started`)
+  if (done.size === 0 && rows[0].started) {
+    await tx.query(`INSERT INTO migrations VALUES ('001_ledger.sql')`)
+    done.add('001_ledger.sql')
+  }
+  for (const name of readdirSync(MIGRATIONS).filter((file) => file.endsWith('.sql')).sort()) {
+    if (done.has(name)) continue
+    await tx.query(readFileSync(new URL(name, MIGRATIONS), 'utf8'))
+    await tx.query('INSERT INTO migrations VALUES ($1)', [name])
+  }
+}
+
+/** Creates the database if it is not there yet, and brings its tables up to date. */
 export async function openDatabase(name: string, options: pg.PoolConfig = {}): Promise<Pool> {
   await asAdmin(async (admin) => {
     const found = await admin.query('SELECT 1 FROM pg_database WHERE datname = $1', [name])
     if (found.rowCount === 0) await admin.query(`CREATE DATABASE ${pg.escapeIdentifier(name)}`)
   })
   const pool = openPool(name, options)
-  await inTx(pool, async (tx) => {
-    await tx.query('SELECT pg_advisory_xact_lock(1)') // two servers starting at once
-    const { rows } = await tx.query(`SELECT to_regclass('transfers') IS NOT NULL AS ready`)
-    if (!rows[0].ready) {
-      await tx.query(readFileSync(new URL('../db/schema.sql', import.meta.url), 'utf8'))
-    }
-  })
+  await inTx(pool, migrate)
   return pool
 }
 

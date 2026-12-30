@@ -28,6 +28,7 @@ function describe(line: TransferView['activity'][number]): string {
     case 'message_postponed': return `Postponed a ${message()} that came too early`
     case 'break_opened': return `Break found: ${detail}`
     case 'break_cleared': return 'Break cleared because the books changed'
+    case 'break_first_approval': return `${actor} approved, and a second person is needed: ${detail}`
     case 'break_approved': return `${actor} approved the fix for: ${detail}`
     case 'break_rejected': return `${actor} rejected the fix for: ${detail}`
     case 'break_reopened': return `${actor} reopened: ${detail}`
@@ -156,6 +157,8 @@ export function App() {
 function outcomeMessage(result: DecisionResult | { outcome: 'reopened' }): string {
   switch (result.outcome) {
     case 'approved': return 'Approved. The fix has been applied.'
+    case 'first_approval': return 'Your approval is recorded. Nothing is posted until a second person approves.'
+    case 'needs_someone_else': return 'You have already approved this. It needs a different person.'
     case 'rejected': return 'Rejected. Nothing was posted, and the transfer stays open.'
     case 'reopened': return 'Reopened.'
     case 'already_decided':

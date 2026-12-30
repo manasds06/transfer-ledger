@@ -123,7 +123,7 @@ describe('rules the database enforces on its own', () => {
 
   it('refuses a second approval of the same break', async () => {
     const id = await insertApproval(db.pool, await insertTransfer(db.pool))
-    await expect(db.pool.query(`INSERT INTO approvals VALUES ($1, 'Someone else')`, [id]))
+    await expect(db.pool.query(`INSERT INTO approvals VALUES ($1, 'Test')`, [id]))
       .rejects.toThrow(/duplicate key/)
   })
 

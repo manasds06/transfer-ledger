@@ -1,10 +1,10 @@
-/** Every asset the simulation knows. Mirrors the `assets` table. */
+/** Every asset the simulation knows. Mirrors the `assets` table, plus a made-up fixed price per whole unit. */
 export const ASSETS = {
-  CAD: { name: 'Canadian dollars', kind: 'cash', decimals: 2 },
-  ALDR: { name: 'Alder Rail', kind: 'share', decimals: 4 },
-  BRCH: { name: 'Birch Energy', kind: 'share', decimals: 4 },
-  CEDR: { name: 'Cedar Index Fund', kind: 'share', decimals: 4 },
-  DOGW: { name: 'Dogwood Foods', kind: 'share', decimals: 4 },
+  CAD: { name: 'Canadian dollars', kind: 'cash', decimals: 2, priceCents: 100n },
+  ALDR: { name: 'Alder Rail', kind: 'share', decimals: 4, priceCents: 8_240n },
+  BRCH: { name: 'Birch Energy', kind: 'share', decimals: 4, priceCents: 3_615n },
+  CEDR: { name: 'Cedar Index Fund', kind: 'share', decimals: 4, priceCents: 5_420n },
+  DOGW: { name: 'Dogwood Foods', kind: 'share', decimals: 4, priceCents: 1_975n },
 } as const
 
 export type Asset = keyof typeof ASSETS
@@ -23,4 +23,11 @@ export function formatAmount(amount: bigint, asset: Asset): string {
 export function describeAmount(amount: bigint, asset: Asset): string {
   const text = formatAmount(amount, asset)
   return ASSETS[asset].kind === 'cash' ? `$${text}` : `${text} ${asset} shares`
+}
+
+/** What an amount is worth in cents, rounded up so that rounding never hides a cent. */
+export function toCents(amount: bigint, asset: Asset): bigint {
+  const { decimals, priceCents } = ASSETS[asset]
+  const unit = 10n ** BigInt(decimals)
+  return (amount * priceCents + unit - 1n) / unit
 }
