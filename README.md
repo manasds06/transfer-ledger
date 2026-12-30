@@ -1,14 +1,24 @@
 # Transfer Ledger
 
-When a customer moves an investment account from one brokerage to another, the two firms' books can end up disagreeing: a delivery is lost, a message is booked twice, a dividend lands in the old account. Transfer Ledger simulates that move with a double-entry ledger, finds out when and why the books stop matching, and proposes a correction that a person has to approve.
+When a customer moves an investment account from one brokerage to another, the two firms' books can end up disagreeing: a delivery is lost, a message is booked twice, a dividend lands in the old account. Transfer Ledger simulates those moves on a double-entry ledger. It finds out when and why the books stop matching, puts the problems in a queue by deadline and value, and proposes corrections that people have to approve.
 
-![A transfer with a wrong quantity found, its evidence, and the proposed fix](docs/screenshot.png)
+![The work queue: transfers that need a person, with what is wrong, the money out of place and the deadline](docs/queue.png)
 
-Everything is simulated. Northgate and Harbour are invented brokerages, the customers, securities and amounts are made up, and the project is not connected to or based on any real firm.
+Everything is simulated. Northgate and Harbour are invented brokerages, the customers, securities, prices and amounts are made up, and the project is not connected to or based on any real firm.
+
+## Why this problem
+
+Account transfers are being reworked in Canada right now. In July 2026 the investment regulator, CIRO, [republished proposed rules](https://www.bcsc.bc.ca/-/media/PWS/New-Resources/Industry/Marketplaces-SROs-and-Market-Infrastructure/SROs/2026/CIRO--Rules-Bulletin--RFC--Modernization-of-requirements-for-account-transfers-and-bulk-account-movements-July-23-2026.pdf) with a deadline for each step, saying that transfers still rely too much on manual work. Its [white paper](https://www.ciro.ca/sites/default/files/2025-07/CIRO-White-Paper-Enhancing-Timely-and-Efficient-Account-Transfers-in-Canada.pdf) lists leftover dividends, manual errors and poor status tracking among the causes of delay. This project uses the proposed deadlines and tackles those three on a small scale.
 
 ## Run it
 
-You need Node 24 or newer, and Docker.
+With Docker:
+
+```sh
+docker compose up --build   # http://localhost:4310
+```
+
+Or with Node 24 or newer, and Docker only for Postgres:
 
 ```sh
 npm install
@@ -17,13 +27,18 @@ npm run build
 npm start          # http://localhost:4310
 ```
 
-Then try this:
+The first start sets up two dozen made-up transfers.
 
-1. Press **Garble a quantity**, then **Run until something happens**.
-2. Read the break and its proposed fix, then approve it.
-3. Watch the books agree again and the transfer complete. The original wrong entry is still there, under **All ledger entries**, next to its reversal.
+## A two-minute tour
 
-`npm run db:down` stops the database. To use your own Postgres instead, set `DATABASE_URL` to a user who may create databases and roles.
+1. **The queue.** Open the transfer marked **Second approval**. It is worth more than $5,000, and Tom has already approved the fix.
+2. **Two people.** Switch **Acting as** to Tom: he cannot approve twice. Switch back to Priya, approve, and watch the books agree again. The wrong entry is still there under **All ledger entries**, next to its reversal.
+3. **The customer.** Open **What the customer sees** on a transfer with a problem. It never shows a number that is in doubt.
+4. **Break one yourself.** Press **New transfer**, then **Garble a quantity**, then **Run until something happens**.
+
+| One transfer, its problem and the proposed fix | The same transfer on the customer's phone |
+|---|---|
+| ![A wrong booking, its evidence, the proposed fix and the audit trail](docs/transfer.png) | ![Plain progress steps, with amounts in doubt marked as being checked](docs/customer.png) |
 
 ### Optional: AI wording
 
@@ -52,27 +67,31 @@ The misses are mostly pairs of faults that cancel each other out. The false alar
 
 ## How it works
 
-- **Ledger.** Amounts are integers, every entry balances per asset, and nothing is ever edited. Corrections are new entries. Postgres enforces all of this as well as the code: see [`db/schema.sql`](db/schema.sql).
+- **Ledger.** Amounts are integers, every entry balances per asset, and nothing is ever edited. Corrections are new entries. Postgres enforces all of this as well as the code: see [`db/migrations`](db/migrations).
 - **Transfer.** An explicit state machine driven by messages. Repeated, reordered and delayed messages are safe, and so is stopping the server halfway.
 - **Detection.** A pure function that compares the two sets of books. It reads through a database role that has no access to the injected faults.
-- **Approval.** No correction can exist without an approval record. Approving checks the books again first, so double clicks, two approvers and late messages cannot post a fix twice.
+- **Approval.** No correction can exist without an approval record, and from $5,000 up that takes two different people. Postgres refuses anything else. Approving checks the books again first, so double clicks, two approvers and late messages cannot post a fix twice.
+- **Tamper evidence.** Every ledger entry and audit line is hashed together with the one before it. If someone with full database access switches the rules off and edits a record, `npm run verify` names the record.
+- **Deadlines.** Each step has a due date in clearing days, skipping weekends and market holidays.
 
 [The design note](docs/design.md) explains the choices and what was left out.
 
 | Folder | What is in it |
 |---|---|
 | `src/ledger` | posting and reversing entries |
-| `src/transfer` | state machine, message handlers, simulated network, faults |
-| `src/recon` | detection, fixes, explanations, approval |
+| `src/transfer` | state machine, message handlers, deadlines, simulated network, faults |
+| `src/recon` | detection, fixes, values, explanations, approval |
 | `src/eval` | scenario generator and scoring |
-| `src/server`, `web` | API and screen |
+| `src/server`, `web` | API, queue, customer's view and screens |
+| `db/migrations` | tables, and the rules Postgres enforces |
 
 ## Check it
 
 ```sh
 npm run typecheck
 npm test           # needs the database running
-npm run eval       # about a minute
+npm run eval       # under a minute
+npm run verify     # recomputes the record chain of your local data
 npm run eval -- --seed 393
 ```
 
@@ -82,4 +101,5 @@ The tests include property-based checks of the ledger rules, and run against rea
 
 - There is no sign-in. "Acting as" is a menu, so the audit trail is only as honest as the person using it.
 - Both firms' books sit in one database, and Northgate's record of what it sent is assumed to be right.
+- The record chain shows that something was changed, not who did it. Someone who rewrote the whole chain could only be caught by comparing its last hash with a copy kept elsewhere, which this project does not keep.
 - One kind of transfer only: the whole account, one currency, no rejections, no cost basis.
