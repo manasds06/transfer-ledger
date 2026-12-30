@@ -30,7 +30,7 @@ export function QueuePage({ queue, busy, newTransfer, busyWeek }: Props) {
         <div>
           <h1>{waiting === 0 ? 'Nothing needs you' : `${waiting} ${waiting === 1 ? 'transfer needs' : 'transfers need'} a person`}</h1>
           <p>
-            {waiting === 0 ? 'Every set of books agrees, or is still on its way.' : `${value} is out of place. `}
+            {waiting === 0 ? 'Every set of books agrees, or is still on its way.' : value !== '$0.00' && `${value} is out of place. `}
             {late > 0 && `${late} ${late === 1 ? 'transfer is' : 'transfers are'} past the deadline.`}
           </p>
         </div>

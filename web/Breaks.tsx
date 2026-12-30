@@ -85,7 +85,8 @@ function OpenBreak({ item, actor, busy, decide, aiWording }: { item: BreakView }
             {fix && item.approvalsNeeded === 2 && (
               <p className="two">{item.signedBy.length > 0
                 ? `${item.signedBy[0]} approved. A second person has to agree before anything is posted.`
-                : 'This is $5,000 or more, so two people have to approve it.'}</p>
+                : item.value ? 'This is $5,000 or more, so two people have to approve it.'
+                  : 'This was found before values were recorded, so two people have to approve it.'}</p>
             )}
             {fix && <button className="primary" disabled={busy || signed} onClick={() => decide(item.id, 'approve')}>
               {signed ? 'Waiting for someone else' : `Approve as ${actor}`}</button>}
