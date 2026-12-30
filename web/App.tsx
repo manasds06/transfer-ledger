@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Session } from '../src/server/app.ts'
-import type { Queue } from '../src/server/queue.ts'
+import type { Queue, Show } from '../src/server/queue.ts'
 import type { TransferView } from '../src/server/view.ts'
 import type { DecisionResult } from '../src/recon/reconcile.ts'
 import type { FaultType } from '../src/transfer/faults.ts'
@@ -131,16 +131,27 @@ function Staff(props: StaffProps) {
 }
 
 function AllTransfers({ busy, run, onError }: StaffProps) {
-  const [queue, setQueue] = usePolling<Queue>('/transfers', busy, onError)
+  const [show, setShow] = useState<Show>('waiting')
+  const [page, setPage] = useState(1)
+  const [find, setFind] = useState('')
+  const path = `/transfers?${new URLSearchParams({ show, page: String(page), find })}`
+  const [latest, setQueue] = usePolling<Queue>(path, busy, onError)
+  const last = useRef<Queue | null>(null) // stays on screen while the next page loads
+  if (latest) last.current = latest
+  const queue = last.current
   if (!queue) return <p className="loading">Loading the queue</p>
   return (
-    <QueuePage queue={queue} busy={busy}
+    <QueuePage queue={queue} busy={busy} show={show} find={find}
+      setShow={(to) => { setShow(to); setPage(1) }}
+      setFind={(to) => { setFind(to); setPage(1); if (to && !find) setShow('all') }}
+      setPage={setPage}
       newTransfer={(snag) => run(async () => {
         window.location.hash = String((await api<TransferView>('/transfers', { snag })).id)
       })}
       busyWeek={() => run(async () => {
-        setQueue(await api<Queue>('/busy-week', {}))
-        return 'Added 24 made-up transfers from the past nine days.'
+        const { added } = await api<{ added: number }>('/busy-week', {})
+        setQueue(await api<Queue>(path))
+        return `Added ${added} made-up transfers from the past nine days.`
       })} />
   )
 }

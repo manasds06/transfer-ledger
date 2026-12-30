@@ -1,6 +1,5 @@
-import { useState } from 'react'
 import { formatDay, STATE_NAMES } from '../src/format.ts'
-import type { Need, Queue, QueueRow } from '../src/server/queue.ts'
+import type { Need, Queue, QueueRow, Show } from '../src/server/queue.ts'
 import { STEPS, stepOf, type State } from '../src/transfer/stateMachine.ts'
 
 const NEED: Record<Need, string> = {
@@ -9,32 +8,30 @@ const NEED: Record<Need, string> = {
   investigation: 'Investigate',
 }
 
-const DONE: State[] = ['COMPLETED', 'CANCELLED']
-
-const FILTERS = {
-  waiting: { name: 'Needs a person', has: (row: QueueRow) => row.need !== null },
-  moving: { name: 'Moving', has: (row: QueueRow) => row.need === null && !DONE.includes(row.state) && row.state !== 'AWAITING_CUSTOMER' },
-  customer: { name: 'With the customer', has: (row: QueueRow) => row.need === null && row.state === 'AWAITING_CUSTOMER' },
-  finished: { name: 'Finished', has: (row: QueueRow) => row.need === null && DONE.includes(row.state) },
-  all: { name: 'All', has: () => true },
+const SHOW: Record<Show, string> = {
+  waiting: 'Needs a person', moving: 'Moving', customer: 'With the customer', finished: 'Finished', all: 'All',
 }
-type Filter = keyof typeof FILTERS
+const count = (n: number) => n.toLocaleString('en-CA')
 
-type Props = { queue: Queue; busy: boolean; newTransfer: (snag: boolean) => void; busyWeek: () => void }
+type Props = {
+  queue: Queue; busy: boolean; show: Show; find: string
+  setShow: (show: Show) => void; setFind: (find: string) => void; setPage: (page: number) => void
+  newTransfer: (snag: boolean) => void; busyWeek: () => void
+}
 
 /** Every transfer, with the ones that need a person first. */
-export function QueuePage({ queue, busy, newTransfer, busyWeek }: Props) {
-  const [filter, setFilter] = useState<Filter>('waiting')
+export function QueuePage({ queue, busy, show, find, setShow, setFind, setPage, newTransfer, busyWeek }: Props) {
   const { waiting, value, late } = queue.totals
-  const rows = queue.rows.filter(FILTERS[filter].has)
+  const { rows, page, pageSize, counts } = queue
+  const matching = counts[show]
   return (
     <main>
       <div className="lead">
         <div>
-          <h1>{waiting === 0 ? 'Nothing needs you' : `${waiting} ${waiting === 1 ? 'transfer needs' : 'transfers need'} a person`}</h1>
+          <h1>{waiting === 0 ? 'Nothing needs you' : `${count(waiting)} ${waiting === 1 ? 'transfer needs' : 'transfers need'} a person`}</h1>
           <p>
             {waiting === 0 ? 'Every set of books agrees, or is still on its way.' : value !== '$0.00' && `${value} is out of place. `}
-            {late > 0 && `${late} ${late === 1 ? 'transfer is' : 'transfers are'} past the deadline.`}
+            {late > 0 && `${count(late)} ${late === 1 ? 'transfer is' : 'transfers are'} past the deadline.`}
           </p>
         </div>
         <div className="buttons">
@@ -44,21 +41,33 @@ export function QueuePage({ queue, busy, newTransfer, busyWeek }: Props) {
         </div>
       </div>
 
-      <div className="filters" role="group" aria-label="Show">
-        {(Object.keys(FILTERS) as Filter[]).map((key) => (
-          <button key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>
-            {FILTERS[key].name} <span>{queue.rows.filter(FILTERS[key].has).length}</span>
-          </button>
-        ))}
+      <div className="filters">
+        <div role="group" aria-label="Show">
+          {(Object.keys(SHOW) as Show[]).map((key) => (
+            <button key={key} aria-pressed={show === key} onClick={() => setShow(key)}>
+              {SHOW[key]} <span>{count(counts[key])}</span>
+            </button>
+          ))}
+        </div>
+        <input type="search" aria-label="Find a customer or transfer" placeholder="Customer or transfer number"
+          maxLength={80} value={find} onChange={(e) => setFind(e.target.value)} />
       </div>
 
-      {rows.length === 0 ? <p className="empty">No transfers here. Add a busy week to get some.</p> : (
+      {rows.length === 0 ? <p className="empty">
+        {find ? 'Nothing matches. Search by the start of a name, or a transfer number.' : 'No transfers here. Add a busy week to get some.'}</p> : (
         <table className="queue">
           <thead>
             <tr><th>Customer</th><th>What is wrong</th><th className="num">Out of place</th><th>Stage</th><th>Deadline</th><th>Next step</th></tr>
           </thead>
           <tbody>{rows.map((row) => <Row key={row.id} row={row} />)}</tbody>
         </table>
+      )}
+      {(matching > pageSize || page > 1) && (
+        <nav className="pages" aria-label="Pages">
+          <button disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</button>
+          <span>{rows.length > 0 && `${count((page - 1) * pageSize + 1)} to ${count((page - 1) * pageSize + rows.length)} of `}{count(matching)}</span>
+          <button disabled={page * pageSize >= matching} onClick={() => setPage(page + 1)}>Next</button>
+        </nav>
       )}
     </main>
   )

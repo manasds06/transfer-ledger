@@ -59,7 +59,10 @@ button.primary:hover:enabled { background: #2c3a48; }
 .deadline.met { color: var(--harbour); }
 
 /* the queue */
-.filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.filters { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 20px; margin-bottom: 14px; }
+.filters div { display: flex; flex-wrap: wrap; gap: 8px; }
+.filters input { flex: 0 1 270px; min-width: 0; }
+.pages { display: flex; align-items: center; justify-content: flex-end; gap: 16px; margin-top: 18px; color: var(--soft); }
 .filters button { border-color: transparent; background: var(--ground); }
 .filters button[aria-pressed='true'] { color: #fff; background: var(--ink); }
 .filters span { opacity: 0.75; font-weight: 400; margin-left: 3px; }

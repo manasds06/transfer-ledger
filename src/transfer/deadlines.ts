@@ -38,29 +38,31 @@ export type Deadline = {
   status: 'on_track' | 'due_soon' | 'late' | 'met' | 'missed'
 }
 
-/** When a transfer entered each state, taking the first or the last time as `deadlineFor` needs it. */
-export type Reached = Partial<Record<State, Date>>
-
 /**
- * Collects those times from the audit trail's state changes, oldest first. A transfer returns to
- * LIST_CONFIRMED once the customer has decided, and the settlement clock starts then.
+ * The deadline that starts when a transfer enters `state`: null if no clock runs there,
+ * undefined if the one already running carries on. The settlement clock starts again when a
+ * transfer returns to LIST_CONFIRMED, because the customer has only then decided.
  */
-export function whenReached(changes: { state: State; at: Date }[]): Reached {
-  const reached: Reached = {}
-  for (const { state, at } of changes) if (state === 'LIST_CONFIRMED' || !reached[state]) reached[state] = at
-  return reached
+export function dueOnEntering(state: State, at: Date): Date | null | undefined {
+  switch (state) {
+    case 'REQUESTED': return clearingDaysAfter(at, NOTICE_DAYS)
+    case 'ACCEPTED': return clearingDaysAfter(at, ASSET_LIST_DAYS)
+    case 'LIST_CONFIRMED': return clearingDaysAfter(at, SETTLE_DAYS)
+    case 'AWAITING_CUSTOMER':
+    case 'CANCELLED': return null
+    default: return undefined
+  }
 }
 
+/** `settled_at` is when the books first agreed. */
+export type Clock = { state: State; due_at: Date | null; settled_at: Date | null; sim_now: Date }
+
 /** The deadline a transfer is working towards, or null if neither firm is the one to act. */
-export function deadlineFor(state: State, reached: Reached, now: Date): Deadline | null {
-  if (state === 'AWAITING_CUSTOMER' || state === 'CANCELLED') return null
-  const { step, from, days } =
-    reached.LIST_CONFIRMED ? { step: 'Settlement' as const, from: reached.LIST_CONFIRMED, days: SETTLE_DAYS }
-    : reached.ACCEPTED ? { step: 'Asset list' as const, from: reached.ACCEPTED, days: ASSET_LIST_DAYS }
-    : { step: 'Request' as const, from: reached.REQUESTED ?? now, days: NOTICE_DAYS }
-  const due = clearingDaysAfter(from, days)
+export function deadlineFor({ state, due_at: due, settled_at: settled, sim_now: now }: Clock): Deadline | null {
+  if (!due) return null
+  const step = state === 'REQUESTED' ? 'Request' : state === 'ACCEPTED' ? 'Asset list' : 'Settlement'
   // A dividend that turns up later does not undo a settlement that was on time.
-  if (reached.COMPLETED) return { step, due, status: reached.COMPLETED <= due ? 'met' : 'missed' }
+  if (settled) return { step, due, status: settled <= due ? 'met' : 'missed' }
   const left = due.getTime() - now.getTime()
   return { step, due, status: left < 0 ? 'late' : left < DAY ? 'due_soon' : 'on_track' }
 }

@@ -28,6 +28,8 @@ jobs:
       # The evaluation is seeded, so it must reproduce the committed report exactly.
       - run: npm run eval
       - run: git diff --exit-code docs/evaluation.md
+      # Fails if the batch check misses anything or a book does not balance. The times are not checked.
+      - run: npm run scale -- --transfers 500
   container:
     runs-on: ubuntu-latest
     timeout-minutes: 10

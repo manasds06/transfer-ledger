@@ -3,6 +3,7 @@ import { audit } from '../audit.ts'
 import { inTx, type Pool, type Tx } from '../db.ts'
 import { move, postEntry, reverseEntry } from '../ledger/ledger.ts'
 import { resend, steadyNetwork, type Network } from '../transfer/simulator.ts'
+import type { State } from '../transfer/stateMachine.ts'
 import { lockTransfer, NotFound, setState, type Transfer } from '../transfer/transfers.ts'
 import { detect, type BookEntry, type Finding, type ReconInput } from './detect.ts'
 import { explain } from './explain.ts'
@@ -16,35 +17,54 @@ export const toJson = (value: unknown) =>
 const fingerprint = (finding: Finding, fix: Fix | null) =>
   createHash('sha256').update(toJson([finding, fix])).digest('hex')
 
-/** Reads the books as the `reconciler` role, which cannot see faults, the wire or the outbox. */
-export async function loadReconInput(tx: Tx, transferId: number): Promise<ReconInput> {
+/**
+ * Reads the books of every transfer from `first` to `last`, by id. It does so as the
+ * `reconciler` role, which cannot see faults, the wire or the outbox.
+ */
+export async function loadReconInputs(tx: Tx, first: number, last: number): Promise<Map<number, ReconInput>> {
+  const range = [first, last]
   await tx.query('SET LOCAL ROLE reconciler')
-  const transfer = await tx.query('SELECT state, waiting_since, sim_now FROM transfers WHERE id = $1', [transferId])
-  const entries = await tx.query<Omit<BookEntry, 'postings'>>(
-    `SELECT id, broker, kind, occurred_at AS "occurredAt", reverses_id AS "reversesId"
-     FROM entries WHERE transfer_id = $1 ORDER BY id`, [transferId])
+  const transfers = await tx.query(
+    'SELECT id, state, waiting_since, sim_now FROM transfers WHERE id BETWEEN $1 AND $2 ORDER BY id', range)
+  const entries = await tx.query<Omit<BookEntry, 'postings'> & { transfer_id: number }>(
+    `SELECT transfer_id, id, broker, kind, occurred_at AS "occurredAt", reverses_id AS "reversesId"
+     FROM entries WHERE transfer_id BETWEEN $1 AND $2 ORDER BY id`, range)
   const postings = await tx.query<BookEntry['postings'][number] & { entry_id: number }>(
     `SELECT entry_id, account, asset, amount FROM postings
-     WHERE entry_id IN (SELECT id FROM entries WHERE transfer_id = $1)`, [transferId])
+     WHERE entry_id IN (SELECT id FROM entries WHERE transfer_id BETWEEN $1 AND $2)`, range)
   const staying = await tx.query(
-    `SELECT asset FROM impediments WHERE transfer_id = $1 AND choice = 'leave'`, [transferId])
+    `SELECT transfer_id, asset FROM impediments WHERE transfer_id BETWEEN $1 AND $2 AND choice = 'leave'`, range)
   await tx.query('RESET ROLE')
 
-  const { state, waiting_since, sim_now } = transfer.rows[0]
-  const byEntry = Map.groupBy(postings.rows, (p) => p.entry_id)
-  return {
-    state, waitingSince: waiting_since, now: sim_now, staying: staying.rows.map((row) => row.asset),
-    entries: entries.rows.map((e) => ({ ...e, postings: byEntry.get(e.id) ?? [] })),
-  }
+  const postingsOf = Map.groupBy(postings.rows, (p) => p.entry_id)
+  const entriesOf = Map.groupBy(entries.rows, (e) => e.transfer_id)
+  const stayingOf = Map.groupBy(staying.rows, (s) => s.transfer_id)
+  return new Map(transfers.rows.map((t) => [t.id, {
+    state: t.state, waitingSince: t.waiting_since, now: t.sim_now,
+    staying: (stayingOf.get(t.id) ?? []).map((row) => row.asset),
+    entries: (entriesOf.get(t.id) ?? []).map(({ transfer_id: _, ...e }) => ({ ...e, postings: postingsOf.get(e.id) ?? [] })),
+  }]))
 }
 
-/** Runs detection and brings the list of breaks up to date. The transfer must be locked. */
-async function reconcile(tx: Tx, transfer: Transfer) {
-  const { findings, settled } = detect(await loadReconInput(tx, transfer.id))
+const loadReconInput = async (tx: Tx, id: number) => (await loadReconInputs(tx, id, id)).get(id)!
+
+/** What the list of breaks and the state should be, going by the books alone. */
+export function assess(input: ReconInput) {
+  const { findings, settled } = detect(input)
   const found = new Map(findings.map((finding) => {
     const fix = proposeFix(finding)
     return [fingerprint(finding, fix), { finding, fix }]
   }))
+  const moveTo: State | null =
+    input.state === 'RECONCILING' && settled && found.size === 0 ? 'COMPLETED'
+    : input.state === 'COMPLETED' && found.size > 0 ? 'RECONCILING'
+    : null
+  return { found, moveTo }
+}
+
+/** Runs detection and brings the list of breaks up to date. The transfer must be locked. */
+async function reconcile(tx: Tx, transfer: Transfer) {
+  const { found, moveTo } = assess(await loadReconInput(tx, transfer.id))
 
   const known = await tx.query<{ id: number; fingerprint: string }>(
     `SELECT id, fingerprint FROM breaks WHERE transfer_id = $1 AND status IN ('open', 'rejected')`, [transfer.id])
@@ -69,8 +89,7 @@ async function reconcile(tx: Tx, transfer: Transfer) {
     })
   }
 
-  if (transfer.state === 'RECONCILING' && settled && findings.length === 0) await setState(tx, transfer, 'COMPLETED')
-  if (transfer.state === 'COMPLETED' && findings.length > 0) await setState(tx, transfer, 'RECONCILING')
+  if (moveTo) await setState(tx, transfer, moveTo)
 }
 
 export async function reconcileTransfer(pool: Pool, transferId: number) {
@@ -121,9 +140,8 @@ export async function approveBreak(
     const { transfer, row } = await openForDecision(tx, breakId)
     if (row.status !== 'open') return notOpen(tx, row)
 
-    const { findings } = detect(await loadReconInput(tx, transfer.id))
-    const fix = findings.map((finding) => ({ finding, fix: proposeFix(finding) }))
-      .find((x) => fingerprint(x.finding, x.fix) === row.fingerprint)?.fix
+    const { found } = assess(await loadReconInput(tx, transfer.id))
+    const fix = found.get(row.fingerprint)?.fix
     if (!fix) return { outcome: 'no_fix' }
 
     const signed = await tx.query(

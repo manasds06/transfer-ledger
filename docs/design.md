@@ -169,6 +169,26 @@ The prepared original is made again once a day, because its dates are relative t
 
 Measured on a laptop with all 40 copies made and 36 visitors active for 20 seconds, each making about three requests a second: half the requests took under 13 ms and 95% under 72 ms, with 188 MB of memory for the server and 387 MB of disk for the databases.
 
+## Volume
+
+The first version of the queue loaded the newest 300 transfers and sorted them in the server. That was not only a speed problem: anything older was missing. With 50,000 transfers it reported 5 that needed a person when there were 860.
+
+| Change | Why |
+|---|---|
+| Postgres counts, sorts and pages the queue | Every transfer is covered, and only 50 rows leave the database |
+| `due_at` and `settled_at` are stored on the transfer | The deadline used to be worked out from the audit trail, so finding the late ones meant reading all of it |
+| Partial indexes on open breaks and on transfers under way | Finished transfers pile up, but the ones that need work stay few |
+| The nightly check reads 500 transfers at a time | One at a time, most of the work is round trips to the database |
+
+**The nightly check** (`src/recon/batch.ts`) works in two steps. It reads a batch in one snapshot, without locks, and compares what the books call for with what is on record. Only where these differ does it go through the same locked path as everything else, which looks again before it changes anything. A stale read can therefore never cause a wrong change. At worst a transfer that changed during the run waits for the next one. One that cannot be checked is reported and does not stop the rest.
+
+What would slow down next:
+
+- **Counting for the filter buttons reads every transfer.** It takes about 18 ms at 50,000 and grows in step with the number of transfers, so in the millions the counts would have to be kept up to date instead.
+- **Pages are found by skipping rows.** The last of nearly 1,000 pages takes 30 ms instead of 17. A row can also shift between pages while the queue changes.
+- **Playing a transfer through takes many small transactions**, about 48 transfers a second here, because every message is its own transaction and every record is hashed into its chain.
+- **`npm run verify` recomputes every hash**, one transfer after another: 27 s for 1.4 million records.
+
 ## Main choices
 
 | Choice | Why |

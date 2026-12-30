@@ -1,8 +1,8 @@
-import { openDatabase } from './db.ts'
+import { DATABASE_NAME, openDatabase } from './db.ts'
 
 /* npm run verify: recomputes every transfer's record chain. Exits with 1 if anything was altered. */
 
-const pool = await openDatabase('transfer_ledger')
+const pool = await openDatabase(DATABASE_NAME)
 const { rows } = await pool.query<{ id: number; links: number; problem: string | null; head: string | null }>(
   'SELECT t.id, v.* FROM transfers t, verify_chain(t.id) v ORDER BY t.id')
 await pool.end()

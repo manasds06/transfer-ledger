@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { clearingDaysAfter, deadlineFor, whenReached } from '../src/transfer/deadlines.ts'
+import { clearingDaysAfter, deadlineFor, dueOnEntering } from '../src/transfer/deadlines.ts'
+import type { State } from '../src/transfer/stateMachine.ts'
 
 const at = (text: string) => new Date(`${text}Z`)
 
@@ -16,37 +17,44 @@ describe('clearing days', () => {
 })
 
 describe('the deadline a transfer is working towards', () => {
-  const reached = { REQUESTED: at('2026-03-02T14:00'), ACCEPTED: at('2026-03-02T16:00') }
+  /** Enters each state in turn, as `setState` does, then asks for the deadline at `now`. */
+  const after = (changes: [State, string][], now: string) => {
+    let due: Date | null = null
+    let settled: Date | null = null
+    for (const [state, time] of changes) {
+      const next = dueOnEntering(state, at(time))
+      if (next !== undefined) due = next
+      if (state === 'COMPLETED') settled ??= at(time)
+    }
+    return deadlineFor({ state: changes.at(-1)![0], due_at: due, settled_at: settled, sim_now: at(now) })
+  }
+  const accepted: [State, string][] = [['REQUESTED', '2026-03-02T14:00'], ['ACCEPTED', '2026-03-02T16:00']]
+  const confirmed: [State, string][] = [...accepted, ['LIST_CONFIRMED', '2026-03-03T10:00']]
 
   it('moves on as the transfer does', () => {
-    expect(deadlineFor('REQUESTED', { REQUESTED: reached.REQUESTED }, at('2026-03-02T15:00'))?.step).toBe('Request')
-    expect(deadlineFor('ACCEPTED', reached, at('2026-03-02T17:00')))
-      .toEqual({ step: 'Asset list', due: at('2026-03-04T23:59:59'), status: 'on_track' })
-    expect(deadlineFor('LIST_CONFIRMED', { ...reached, LIST_CONFIRMED: at('2026-03-03T10:00') }, at('2026-03-03T11:00')))
-      .toEqual({ step: 'Settlement', due: at('2026-03-10T23:59:59'), status: 'on_track' })
+    expect(after([['REQUESTED', '2026-03-02T14:00']], '2026-03-02T15:00')?.step).toBe('Request')
+    expect(after(accepted, '2026-03-02T17:00')).toEqual({ step: 'Asset list', due: at('2026-03-04T23:59:59'), status: 'on_track' })
+    expect(after(confirmed, '2026-03-03T11:00')).toEqual({ step: 'Settlement', due: at('2026-03-10T23:59:59'), status: 'on_track' })
+    expect(after([...confirmed, ['DELIVERING', '2026-03-04T10:00']], '2026-03-04T11:00')?.due).toEqual(at('2026-03-10T23:59:59'))
   })
 
   it('warns in the last day, then is late', () => {
-    expect(deadlineFor('ACCEPTED', reached, at('2026-03-04T12:00'))?.status).toBe('due_soon')
-    expect(deadlineFor('ACCEPTED', reached, at('2026-03-05T00:00'))?.status).toBe('late')
+    expect(after(accepted, '2026-03-04T12:00')?.status).toBe('due_soon')
+    expect(after(accepted, '2026-03-05T00:00')?.status).toBe('late')
   })
 
   it('stays met when a completed transfer is opened again', () => {
-    const done = { ...reached, LIST_CONFIRMED: at('2026-03-03T10:00'), COMPLETED: at('2026-03-05T10:00') }
-    expect(deadlineFor('RECONCILING', done, at('2026-04-05T10:00'))?.status).toBe('met')
-    expect(deadlineFor('COMPLETED', { ...done, COMPLETED: at('2026-03-11T00:00') }, at('2026-04-05T10:00'))?.status).toBe('missed')
+    const met: [State, string][] = [...confirmed, ['COMPLETED', '2026-03-05T10:00'], ['RECONCILING', '2026-04-05T10:00']]
+    expect(after(met, '2026-04-05T10:00')?.status).toBe('met')
+    expect(after([...met, ['COMPLETED', '2026-04-06T10:00']], '2026-04-06T10:00')?.status).toBe('met')
+    expect(after([...confirmed, ['COMPLETED', '2026-03-11T00:00']], '2026-04-05T10:00')?.status).toBe('missed')
   })
 
   it('stops while the customer decides, and counts settlement from their answer', () => {
-    const changes = [
-      { state: 'REQUESTED' as const, at: at('2026-03-02T14:00') },
-      { state: 'ACCEPTED' as const, at: at('2026-03-02T16:00') },
-      { state: 'LIST_CONFIRMED' as const, at: at('2026-03-03T10:00') },
-      { state: 'AWAITING_CUSTOMER' as const, at: at('2026-03-03T10:00') },
-    ]
-    expect(deadlineFor('AWAITING_CUSTOMER', whenReached(changes), at('2026-04-01T10:00'))).toBeNull()
-    const answered = whenReached([...changes, { state: 'LIST_CONFIRMED', at: at('2026-04-01T10:00') }])
-    expect(deadlineFor('LIST_CONFIRMED', answered, at('2026-04-01T11:00')))
+    const waiting: [State, string][] = [...confirmed, ['AWAITING_CUSTOMER', '2026-03-03T10:00']]
+    expect(after(waiting, '2026-04-01T10:00')).toBeNull()
+    expect(after([...waiting, ['LIST_CONFIRMED', '2026-04-01T10:00']], '2026-04-01T11:00'))
       .toEqual({ step: 'Settlement', due: at('2026-04-09T23:59:59'), status: 'on_track' }) // over Good Friday
+    expect(after([...waiting, ['CANCELLED', '2026-04-01T10:00']], '2026-04-01T11:00')).toBeNull()
   })
 })
