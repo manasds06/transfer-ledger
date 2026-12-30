@@ -2,7 +2,9 @@ import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../src/server/app.ts'
-import { customerMessage, type TransferView } from '../src/server/view.ts'
+import { customerMessage } from '../src/server/customer.ts'
+import type { TransferView } from '../src/server/view.ts'
+import type { Queue } from '../src/server/queue.ts'
 import { expectMoved, newTransfer, useTestDatabase } from './helpers.ts'
 
 const db = useTestDatabase()
@@ -30,7 +32,10 @@ describe('the api', () => {
     const broken: TransferView = (await post(`/transfers/${id}/clock`, { to: 'attention' })).body
     expect(broken.breaks).toMatchObject([{ type: 'WRONG_QUANTITY', status: 'open', fix: { kind: 'post' } }])
     expect(broken.books.filter((row) => row.status === 'off')).toHaveLength(1)
-    expect(broken.customerMessage).toMatch(/correcting it/)
+    expect(broken.customerView.message).toMatch(/correcting it/)
+    // The customer is never shown the wrong 4.55, only what was sent, marked as being checked.
+    expect(broken.customerView.holdings).toContainEqual({ name: 'Birch Energy', amount: '45.5 shares', status: 'checking' })
+    expect(JSON.stringify(broken.customerView)).not.toContain('4.55')
 
     const approve = { decision: 'approve', actor: 'Priya Nair' }
     const results = await Promise.all([1, 2].map(() => post(`/breaks/${broken.breaks[0]!.id}/decision`, approve)))
@@ -39,6 +44,8 @@ describe('the api', () => {
     const fixed = await get(`/transfers/${id}`)
     expect(fixed.state).toBe('COMPLETED')
     expect(fixed.books.every((row) => row.status === 'match' && row.northgateHolds.replace('.00', '') === '0')).toBe(true)
+    expect(fixed.records).toMatchObject({ problem: null })
+    expect(fixed.customerView.holdings.every((h) => h.status === 'arrived')).toBe(true)
     expect(fixed.breaks[0]!.decision!.by).toBe('Priya Nair')
     await expectMoved(db.pool, id)
   })
@@ -50,6 +57,35 @@ describe('the api', () => {
     expect(view.state).toBe('DELIVERING')
     expect(view.books.every((row) => row.status === 'in_transit')).toBe(true)
     expect(view.breaks).toEqual([])
+  })
+
+  it('puts transfers that need a person first, with what they are worth', async () => {
+    const small = await newTransfer(db.pool, [{ type: 'WRONG_QUANTITY', nth: 2, how: 'zero_lost' }]) // BRCH
+    const large = await newTransfer(db.pool, [{ type: 'MISSING_POSITION', nth: 1 }])                  // 120 ALDR
+    const fine = await newTransfer(db.pool)
+    for (const id of [small, large, fine]) await post(`/transfers/${id}/clock`, { to: 'attention' })
+    const view = await get(`/transfers/${large}`)
+    expect(view.breaks[0]).toMatchObject({ value: '$9,888.00', approvalsNeeded: 2, signedBy: [] })
+    const approve = () => post(`/breaks/${view.breaks[0]!.id}/decision`, { decision: 'approve', actor: 'Priya Nair' })
+    expect((await approve()).body).toEqual({ outcome: 'first_approval' })
+
+    const queue: Queue = await (await fetch(`${base}/transfers`)).json()
+    const mine = queue.rows.filter((row) => [small, large, fine].includes(row.id))
+    expect(mine.map((row) => [row.id, row.need, row.value])).toEqual([
+      [large, 'second_approval', '$9,888.00'], [small, 'approval', '$1,480.35'], [fine, null, null]])
+    expect(mine[0]!.breaks[0]!.signedBy).toEqual(['Priya Nair'])
+    expect(mine[2]!.deadline.status).toBe('met')
+    expect(queue.totals.waiting).toBe(queue.rows.filter((row) => row.need).length)
+  })
+
+  it('fills the queue with a busy week whose records all check out', async () => {
+    const before: Queue = await (await fetch(`${base}/transfers`)).json()
+    const { status, body } = await post('/busy-week', {})
+    expect(status).toBe(201)
+    expect(body.rows.length - before.rows.length).toBe(24)
+    expect(body.totals.waiting).toBeGreaterThan(before.totals.waiting)
+    const checks = await db.pool.query('SELECT v.problem FROM transfers t, verify_chain(t.id) v')
+    expect(checks.rows.every((row) => row.problem === null)).toBe(true)
   })
 
   it('refuses bad input with a clear message', async () => {

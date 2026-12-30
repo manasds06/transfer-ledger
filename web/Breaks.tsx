@@ -43,11 +43,13 @@ function OpenBreak({ item, actor, busy, decide, aiWording }: { item: BreakView }
   const [reason, setReason] = useState<string | null>(null) // null until Reject is pressed
   const { explanation, fix } = item
   const rejected = item.status === 'rejected'
+  const signed = item.signedBy.includes(actor)
   return (
     <article className="break">
       <header>
         <h3>{explanation.title}</h3>
         <p>{TYPE[item.type]}, found {formatTime(item.detectedAt)}</p>
+        {item.value && <p className="value">{item.value}<small>out of place</small></p>}
       </header>
       <div className="why">
         <Reason breakId={item.id} explanation={explanation} aiWording={aiWording} />
@@ -80,7 +82,13 @@ function OpenBreak({ item, actor, busy, decide, aiWording }: { item: BreakView }
           </div>
         ) : reason === null ? (
           <div className="actions">
-            {fix && <button className="primary" disabled={busy} onClick={() => decide(item.id, 'approve')}>Approve as {actor}</button>}
+            {fix && item.approvalsNeeded === 2 && (
+              <p className="two">{item.signedBy.length > 0
+                ? `${item.signedBy[0]} approved. A second person has to agree before anything is posted.`
+                : 'This is $5,000 or more, so two people have to approve it.'}</p>
+            )}
+            {fix && <button className="primary" disabled={busy || signed} onClick={() => decide(item.id, 'approve')}>
+              {signed ? 'Waiting for someone else' : `Approve as ${actor}`}</button>}
             <button disabled={busy} onClick={() => setReason('')}>Reject</button>
           </div>
         ) : (

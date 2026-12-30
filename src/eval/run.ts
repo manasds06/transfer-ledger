@@ -11,7 +11,7 @@ import { score, type Label, type Score } from './score.ts'
  * npm run eval -- --seed 512      one scenario, in detail
  */
 const PLAN: Record<Group, number> = { clean: 300, single: 500, combined: 400 }
-const AT_ONCE = 8
+const AT_ONCE = 16
 const DATABASE = 'transfer_ledger_eval'
 
 type Result = Score & {
