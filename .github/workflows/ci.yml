@@ -34,4 +34,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker compose up --build --detach
-      - run: curl --fail --silent --show-error --retry 20 --retry-delay 1 --retry-all-errors http://localhost:4310/api/transfers | grep -q '"waiting"'
+      - name: Sign in and read the queue
+        run: |
+          curl --fail --silent --show-error --retry 20 --retry-delay 1 --retry-all-errors --cookie-jar visit.txt \
+            --header 'content-type: application/json' --data '{"as":"Priya Nair"}' http://localhost:4310/api/session
+          curl --fail --silent --show-error --cookie visit.txt http://localhost:4310/api/transfers | grep -q '"waiting"'
