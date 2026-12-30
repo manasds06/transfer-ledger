@@ -10,7 +10,7 @@ import { addHours } from './transfer/transfers.ts'
 
 const FIRST = ['Maya', 'Daniel', 'Elise', 'Samir', 'Grace', 'Owen', 'Leila', 'Marcus', 'Ines', 'Theo', 'Nadia', 'Felix']
 const LAST = ['Okafor', 'Cho', 'Tremblay', 'Haddad', 'Whitlock', 'Bergeron', 'Rahimi', 'Lindqvist', 'Moreau', 'Kaur', 'Petrov']
-const nameFor = (n: number) => `${FIRST[n % FIRST.length]} ${LAST[n % LAST.length]}`
+export const nameFor = (n: number) => `${FIRST[n % FIRST.length]} ${LAST[n % LAST.length]}`
 
 const HOLDINGS: Holding[] = [
   { asset: 'CAD', amount: 341_862n },     // $3,418.62
