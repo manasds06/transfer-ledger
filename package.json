@@ -18,9 +18,9 @@
     "reconcile": "node src/nightly.ts",
     "scale": "node src/scale/run.ts",
     "eval": "node src/eval/run.ts",
-    "aws:up": "cd infra && npx cdk deploy --all",
+    "aws:up": "infra/up.sh",
     "aws:check": "infra/check.sh",
-    "aws:down": "cd infra && npx cdk destroy TransferLedgerDatabase && ./leftovers.sh"
+    "aws:down": "infra/down.sh"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",

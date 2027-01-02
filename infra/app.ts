@@ -1,6 +1,10 @@
-import { App, LegacyStackSynthesizer, CfnOutput, RemovalPolicy, Stack } from 'aws-cdk-lib'
+import { App, ArnFormat, CfnOutput, Duration, LegacyStackSynthesizer, RemovalPolicy, Stack } from 'aws-cdk-lib'
 import { CfnBudget } from 'aws-cdk-lib/aws-budgets'
+import { PolicyStatement, Role, ServicePrincipal } from 'aws-cdk-lib/aws-iam'
+import { WebFunction, WebFunctionAuthType, WebFunctionCode, WebFunctionRuntime } from 'aws-cdk-lib/aws-lambda'
+import { LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs'
 import { CfnDBCluster } from 'aws-cdk-lib/aws-rds'
+import { BlockPublicAccess, Bucket, BucketEncryption } from 'aws-cdk-lib/aws-s3'
 
 const ALERT_EMAIL = process.env.ALERT_EMAIL
 if (!ALERT_EMAIL) throw new Error('Put ALERT_EMAIL=you@example.com in the .env file first. The spending alert goes there.')
@@ -42,3 +46,68 @@ const cluster = new CfnDBCluster(data, 'Cluster', {
 cluster.applyRemovalPolicy(RemovalPolicy.DESTROY)
 new CfnOutput(data, 'DatabaseHost', { value: cluster.attrEndpointAddress })
 new CfnOutput(data, 'DatabaseId', { value: cluster.ref })
+
+const SITE = 'transfer-ledger'
+
+/** Holds the packaged app. Lambda reads it from here. */
+const code = new Stack(app, 'TransferLedgerCode', options())
+const bucket = new Bucket(code, 'Packages', {
+  versioned: true, // Lambda insists on it
+  encryption: BucketEncryption.S3_MANAGED,
+  blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
+  enforceSSL: true,
+  removalPolicy: RemovalPolicy.DESTROY,
+})
+bucket.addToResourcePolicy(new PolicyStatement({
+  principals: [new ServicePrincipal('lambda.amazonaws.com')],
+  actions: ['s3:GetObject', 's3:GetObjectVersion'],
+  resources: [bucket.arnForObjects('*')],
+  conditions: { ArnLike: { 'aws:SourceArn': code.formatArn({ service: 'lambda', resource: 'web-function', resourceName: `${SITE}/*` }) } },
+}))
+new CfnOutput(code, 'PackagesBucket', { value: bucket.bucketName })
+
+const site = new Stack(app, 'TransferLedgerSite', options())
+// Lambda writes to the second log and copies it to the first. Left to itself, it would keep both forever.
+const [log, localLog] = ['', '.local'].map((suffix) => new LogGroup(site, `Logs${suffix}`, {
+  logGroupName: `/aws/lambda/web/${SITE}${suffix}`,
+  retention: RetentionDays.TWO_WEEKS,
+  removalPolicy: RemovalPolicy.DESTROY,
+})) as [LogGroup, LogGroup]
+
+/** All the website may do on AWS: write its own logs and log in to this one database. */
+const role = new Role(site, 'Role', { assumedBy: new ServicePrincipal('lambda.amazonaws.com') })
+role.addToPolicy(new PolicyStatement({
+  actions: ['logs:CreateLogGroup', 'logs:CreateLogStream', 'logs:PutLogEvents'],
+  resources: [log.logGroupArn, localLog.logGroupArn],
+}))
+role.addToPolicy(new PolicyStatement({
+  actions: ['rds-db:connect'],
+  resources: [site.formatArn({
+    service: 'rds-db', resource: 'dbuser', resourceName: `${cluster.attrDbClusterResourceId}/postgres`,
+    arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+  })],
+}))
+
+const web = new WebFunction(site, 'Web', {
+  webFunctionName: SITE,
+  runtime: WebFunctionRuntime.NODEJS_24_X,
+  code: WebFunctionCode.fromBucket(
+    Bucket.fromBucketName(site, 'Packages', bucket.bucketName), process.env.PACKAGE ?? 'not-uploaded.zip'),
+  entryPoint: 'src/server/main.ts',
+  environment: {
+    DEMO: 'on',
+    DEMO_COPIES: '20',
+    DATABASE_LOGIN: 'aws',
+    DATABASE_URL: `postgres://postgres@${cluster.attrEndpointAddress}:5432/postgres`,
+  },
+  // The first visitor after a quiet spell waits for the database to wake, and once a day for fresh data.
+  timeout: Duration.minutes(2),
+  role,
+  logGroup: log,
+  // Open to everyone: the app decides who sees what.
+  defaultEndpointAuth: WebFunctionAuthType.APPLICATION_MANAGED,
+  // The lowest limits AWS allows, so that a flood of requests cannot run up a large bill.
+  defaultEndpoint: { maxEnvironments: 2, rateLimit: 100 },
+})
+web.node.addDependency(role, localLog)
+new CfnOutput(site, 'Address', { value: `https://${web.endpoint.domainName}` })
