@@ -161,8 +161,9 @@ With `DEMO=on`, each visitor gets a **database of their own**, copied from a pre
 | Deleting a visitor's rows afterwards | The ledger refuses deletes, on purpose. Dropping the whole copy needs no exception to that. |
 
 - Copies are dropped two hours after the visitor was last seen. At most 40 exist at once. When full, one that has been idle for 15 minutes makes room, and otherwise new visitors are asked to come back.
-- Making and dropping copies happens one at a time. After a crash, copies that belong to nobody are dropped at the next start.
-- One address may start 10 copies an hour and send 240 requests a minute. These counts are in memory, so they assume a single server.
+- Two servers can share one database, as happens while a new version takes over. Making and dropping copies happens one at a time under a Postgres lock, so a server that is starting never drops a copy another is still making. Postgres releases the lock if its holder stops. After a crash, copies that belong to nobody are dropped at the next start.
+- The server listens before its data is ready. The first page needs no data, and signing in waits.
+- One address may start 10 copies an hour and send 240 requests a minute. These counts are in memory, so each server keeps its own and two servers allow up to twice as much.
 - It runs as an ordinary database owner, since hosted databases do not hand out superusers. A test does exactly that.
 
 The prepared original is made again once a day, because its dates are relative to the day it was made.

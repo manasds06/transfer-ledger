@@ -1,11 +1,11 @@
 import { existsSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { DATABASE_NAME, DATABASE_URL, listDatabases, openDatabase, type Pool } from '../db.ts'
+import { DATABASE_NAME, DATABASE_URL, listDatabases, openDatabase, withLock, type Pool } from '../db.ts'
 import { createBusyWeek } from '../demo.ts'
 import { createReworder } from '../recon/reword.ts'
 import { createApp } from './app.ts'
-import { sandboxVisits, sharedVisits, type Visits } from './visits.ts'
+import { sandboxVisits, sharedVisits, whenReady, type Visits } from './visits.ts'
 
 const PORT = Number(process.env.PORT ?? 4310)
 /** DEMO=on gives every visitor a private copy of the data. */
@@ -37,14 +37,15 @@ const HOUR = 3_600_000
 const every = (ms: number, work: () => Promise<void>) =>
   setInterval(() => { work().catch((err: Error) => console.error('tidying up failed:', err.message)) }, ms)
 
+if (DEMO && new URL(DATABASE_URL).hostname.includes('-pooler')) {
+  throw new Error('Use the direct database address, without -pooler: a pooler stays connected, and Postgres cannot copy a database in use')
+}
+
 async function openVisits(): Promise<Visits> {
-  if (DEMO && new URL(DATABASE_URL).hostname.includes('-pooler')) {
-    throw new Error('Use the direct database address, without -pooler: a pooler stays connected, and Postgres cannot copy a database in use')
-  }
   await once(listDatabases)
   if (!DEMO) {
     const pool = await openDatabase(DATABASE_NAME)
-    await prepare(pool)
+    await withLock(pool, 2, () => prepare(pool)) // another server may be starting too
     const visits = await sharedVisits(`${DATABASE_NAME}_visits`, pool)
     every(24 * HOUR, visits.cleanUp)
     return visits
@@ -55,12 +56,21 @@ async function openVisits(): Promise<Visits> {
   return visits
 }
 
-const visits = await openVisits()
 const webFolder = fileURLToPath(new URL('../../dist', import.meta.url))
 if (!existsSync(webFolder)) console.log('The screen is not built yet. Run: npm run build')
 const reword = process.env.AI_WORDING === 'on' ? createReworder() : undefined
 const demo = DEMO ? { copiesPerHour: 10, requestsPerMinute: 240, proxies: Number(process.env.PROXIES ?? 1) } : undefined
-createApp(visits, { webFolder, reword, demo }).listen(PORT, HOST, (err) => {
+// Listen first: preparing the data can take half a minute, and some hosts give up on a server that is silent for 10 seconds.
+const opening = openVisits()
+createApp(whenReady(opening), { webFolder, reword, demo }).listen(PORT, HOST, (err) => {
   if (err) throw err
   console.log(`Transfer Ledger is at http://localhost:${PORT}${DEMO ? ', as a public demo' : ''}${reword ? ', with AI wording on' : ''}`)
 })
+
+opening.then(
+  () => console.log('The data is ready'),
+  (err: Error) => {
+    console.error('The data could not be prepared:', err)
+    process.exit(1)
+  },
+)

@@ -39,6 +39,25 @@ export async function inTx<T>(pool: Pool, work: (tx: Tx) => Promise<T>): Promise
   }
 }
 
+/**
+ * Runs `work` while holding a lock that every server on this database shares, so only one of them
+ * does it at a time. Postgres lets go of the lock by itself if the server holding it stops.
+ * Number 1 is taken by the migrations.
+ */
+export async function withLock<T>(pool: Pool, number: number, work: () => Promise<T>): Promise<T> {
+  return inTx(pool, async (tx) => {
+    // This connection sits idle while `work` runs. If it is lost, saving below fails; without this, the process would stop.
+    const lost = (err: Error) => console.error('database connection lost:', err.message)
+    tx.on('error', lost)
+    try {
+      await tx.query('SELECT pg_advisory_xact_lock($1)', [number])
+      return await work()
+    } finally {
+      tx.off('error', lost)
+    }
+  })
+}
+
 async function asAdmin<T>(work: (admin: pg.Client) => Promise<T>): Promise<T> {
   const admin = new pg.Client({ connectionString: DATABASE_URL })
   await admin.connect()
@@ -77,7 +96,12 @@ export async function openDatabase(
 ): Promise<Pool> {
   await asAdmin(async (admin) => {
     const found = await admin.query('SELECT 1 FROM pg_database WHERE datname = $1', [name])
-    if (found.rowCount === 0) await admin.query(`CREATE DATABASE ${pg.escapeIdentifier(name)}`)
+    if (found.rowCount === 0) {
+      await admin.query(`CREATE DATABASE ${pg.escapeIdentifier(name)}`).catch((err: pg.DatabaseError) => {
+        // Another server made it in the meantime. Postgres reports that in one of two ways.
+        if (err.code !== '42P04' && err.code !== '23505') throw err
+      })
+    }
   })
   const pool = openPool(name, options)
   if (setUp) await inTx(pool, setUp)
