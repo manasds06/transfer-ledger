@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { copyDatabase, dropDatabase, inTx, listDatabases, openDatabase, openPool, renameDatabase, type Pool } from '../db.ts'
+import { copyDatabase, dropDatabase, inTx, listDatabases, openDatabase, openPool, renameDatabase, withLock, type Pool } from '../db.ts'
 
 /*
  * Who is signed in, and which data they see.
@@ -26,6 +26,17 @@ export type Visits = {
   /** Drops the copies nobody uses any more. */
   cleanUp(): Promise<void>
   close(): Promise<void>
+}
+
+/** Stands in for visits that are still being opened, so the server can answer at once. Requests that need them wait. */
+export function whenReady(opening: Promise<Visits>): Visits {
+  return {
+    find: async (token) => (await opening).find(token),
+    start: async () => (await opening).start(),
+    setPerson: async (visit, person) => (await opening).setPerson(visit, person),
+    cleanUp: async () => (await opening).cleanUp(),
+    close: async () => (await opening).close(),
+  }
 }
 
 /** Only the hash is stored, so reading the table does not let anyone take over a visit. */
@@ -102,14 +113,21 @@ export async function sandboxVisits(options: SandboxOptions): Promise<Visits & {
     return pool
   }
 
+  /** First a queue within this server, so that waiting takes up one connection. Then a lock shared with the others. */
+  const waiting: Promise<unknown>[] = []
+  function oneAtATime(lock: number) {
+    waiting[lock] = Promise.resolve()
+    return <T>(work: () => Promise<T>): Promise<T> => {
+      const result = waiting[lock]!.then(() => withLock(control, lock, work))
+      waiting[lock] = result.catch(() => {})
+      return result
+    }
+  }
   // Making and dropping databases happens one at a time, so a copy is never taken from an original
   // that is being replaced, and a copy that is not written down yet is never taken for a leftover.
-  let last: Promise<unknown> = Promise.resolve()
-  const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
-    const result = last.then(work)
-    last = result.catch(() => {})
-    return result
-  }
+  const inTurn = oneAtATime(2)
+  // Preparing an original is slow, so it has its own lock and visitors do not wait for it.
+  const preparing = oneAtATime(3)
 
   async function drop(database: string) {
     await control.query('DELETE FROM visits WHERE database = $1', [database]) // first, so nobody is sent there
@@ -129,6 +147,11 @@ export async function sandboxVisits(options: SandboxOptions): Promise<Visits & {
     const { rows } = await control.query<{ database: string }>('SELECT database FROM visits')
     const known = new Set(rows.map((row) => row.database))
     for (const database of await listDatabases()) if (isCopy(database) && !known.has(database)) await drop(database)
+    for (const [database, pool] of pools) { // dropped by another server
+      if (known.has(database)) continue
+      pools.delete(database)
+      await pool.end()
+    }
   }
 
   /** Prepares a new original beside the old one, then swaps them, so visitors do not have to wait. */
@@ -151,16 +174,24 @@ export async function sandboxVisits(options: SandboxOptions): Promise<Visits & {
 
   /** The dates in the original are relative to the day it was made, so it is made again every day. */
   async function refreshIfOld() {
-    const { rows } = await control.query(`SELECT 1 FROM originals WHERE made_at > now() - interval '1 day'`)
-    if (rows.length === 0) await refreshOriginal()
+    const isFresh = async () => {
+      const { rows } = await control.query(`SELECT 1 FROM originals WHERE made_at > now() - interval '1 day'`)
+      return rows.length > 0 && (await listDatabases()).includes(original)
+    }
+    if (await isFresh()) return
+    await preparing(async () => {
+      if (!await isFresh()) await refreshOriginal() // another server may have done it while this one waited
+    })
   }
 
-  await dropLeftovers()
-  const databases = await listDatabases()
-  // Left by an earlier run, perhaps of an older version: opening them brings their tables up to date.
-  for (const database of databases.filter((name) => name === original || isCopy(name))) await (await openDatabase(database)).end()
-  if (!databases.includes(original)) await refreshOriginal()
-  else await refreshIfOld() // a host that sleeps between visitors may never run a daily timer
+  await inTurn(async () => {
+    await dropLeftovers()
+    // Left by an earlier run, perhaps of an older version: opening them brings their tables up to date.
+    for (const database of await listDatabases()) {
+      if (database === original || isCopy(database)) await (await openDatabase(database)).end()
+    }
+  })
+  await refreshIfOld() // a host that sleeps between visitors may never run a daily timer
 
   const { save, ...rest } = readAndWrite(control, poolFor)
   return {
@@ -180,7 +211,7 @@ export async function sandboxVisits(options: SandboxOptions): Promise<Visits & {
       await dropLeftovers()
     }),
     async close() {
-      await last
+      await Promise.all(waiting)
       await Promise.all([...pools.values()].map((pool) => pool.end()))
       await control.end()
     },

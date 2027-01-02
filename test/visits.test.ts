@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { copyDatabase, DATABASE_URL, dropDatabase, listDatabases, openPool, type Pool } from '../src/db.ts'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { copyDatabase, DATABASE_URL, dropDatabase, listDatabases, openDatabase, openPool, withLock, type Pool } from '../src/db.ts'
 import { limiter } from '../src/server/limits.ts'
-import { DemoFull, sandboxVisits, type SandboxOptions } from '../src/server/visits.ts'
+import { DemoFull, sandboxVisits, whenReady, type SandboxOptions, type Visits } from '../src/server/visits.ts'
 import { newTransfer, serve } from './helpers.ts'
 
 let prefix: string
@@ -148,6 +148,109 @@ describe('the public demo', () => {
     const many = await Promise.all(Array.from({ length: 10 }, () => app.client().send('/session', { headers: { 'x-forwarded-for': '3.3.3.3' } })))
     expect(many.filter((r) => r.status === 429)).toHaveLength(2)
     expect((await app.client().get('/health')).status).toBe(200)
+  })
+})
+
+describe('two servers on one database', () => {
+  /** Runs `during` at the moment a copy has been made but not yet written down. */
+  async function whileCopying(start: () => Promise<string>, during: () => Promise<void>) {
+    const control = openPool(`${prefix}_visits`)
+    const tx = await control.connect()
+    await tx.query('BEGIN')
+    await tx.query('LOCK TABLE visits IN SHARE MODE') // others can read it, but not write
+    const before = (await ours('copy')).length
+    const token = start()
+    await vi.waitFor(async () => expect(await ours('copy')).toHaveLength(before + 1), { timeout: 10_000 })
+    await during()
+    await tx.query('COMMIT')
+    tx.release()
+    await control.end()
+    return token
+  }
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+  it('one can start while the other is still making a copy', async () => {
+    const first = await open()
+    let second!: ReturnType<typeof open>
+    const token = await whileCopying(first.start, async () => {
+      second = open()
+      await pause(500) // long enough for it to find the copy, if nothing held it back
+    })
+    for (const server of [first, await second]) {
+      expect(await countTransfers((await server.find(token))!.pool)).toBe(1)
+    }
+  })
+
+  it('one can tidy up while the other is still making a copy', async () => {
+    const [first, second] = [await open(), await open()]
+    let tidied!: Promise<void>
+    const token = await whileCopying(first.start, async () => {
+      tidied = second.cleanUp()
+      await pause(500)
+    })
+    await tidied
+    expect(await countTransfers((await second.find(token))!.pool)).toBe(1)
+  })
+
+  it('both can start on an empty database, and the data is prepared once', async () => {
+    let prepared = 0
+    const slowly = async (pool: Pool) => { prepared++; await pause(300); await newTransfer(pool) }
+    const servers = await Promise.all([open({ prepare: slowly }), open({ prepare: slowly })])
+    expect(prepared).toBe(1)
+    const token = await servers[0].start()
+    expect(await countTransfers((await servers[1].find(token))!.pool)).toBe(1)
+  })
+
+  it('replace an old original once, while both take visitors', async () => {
+    let prepared = 0
+    const counting = async (pool: Pool) => { prepared++; await newTransfer(pool) }
+    const [a, b] = [await open({ prepare: counting }), await open({ prepare: counting })]
+    await ageOriginal()
+    const [, , ...tokens] = await Promise.all([a.refreshIfOld(), b.refreshIfOld(), a.start(), b.start()])
+    expect(prepared).toBe(2) // once at the start, and once now
+    for (const token of tokens) expect(await countTransfers((await a.find(token as string))!.pool)).toBe(1)
+  })
+
+  it('keep to one limit between them', async () => {
+    const [a, b] = [await open({ most: 3 }), await open({ most: 3 })]
+    const results = await Promise.allSettled(Array.from({ length: 10 }, (_, i) => (i % 2 ? a : b).start()))
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(3)
+    expect(results.filter((r) => r.status === 'rejected').every((r) => r.reason instanceof DemoFull)).toBe(true)
+    expect(await ours('copy')).toHaveLength(3)
+  })
+
+  it('carry on when the one holding the lock is cut off', async () => {
+    const pool = await openDatabase(`${prefix}_new`)
+    const holder = withLock(pool, 2, () => pause(300))
+    const failed = expect(holder).rejects.toThrow()
+    await pause(100)
+    const other = withLock(pool, 2, async () => 'done')
+    await pool.query(`SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND granted
+      AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`)
+    expect(await other).toBe('done')
+    await failed
+    await pool.end()
+  })
+
+  it('can both open a database that does not exist yet', async () => {
+    const pools = await Promise.all(Array.from({ length: 4 }, () => openDatabase(`${prefix}_new`)))
+    expect(await countTransfers(pools[0]!)).toBe(0)
+    await Promise.all(pools.map((pool) => pool.end()))
+  })
+})
+
+describe('a server whose data is not ready yet', () => {
+  it('shows the first page at once, and a visitor who signs in waits', async () => {
+    let ready!: (visits: Visits) => void
+    const app = await serve(whenReady(new Promise((resolve) => { ready = resolve })))
+    closers.unshift(app.close)
+    expect((await app.client().get('/health')).status).toBe(200)
+    expect((await app.client().get('/session')).body.person).toBeNull()
+    const visitor = app.client()
+    const signingIn = visitor.post('/session', { as: 'Priya Nair' })
+    ready(await open())
+    expect((await signingIn).status).toBe(200)
+    expect((await visitor.get('/transfers?show=all')).body.rows).toHaveLength(1)
   })
 })
 
