@@ -76,11 +76,11 @@ const [log, localLog] = ['', '.local'].map((suffix) => new LogGroup(site, `Logs$
 
 /** All the website may do on AWS: write its own logs and log in to this one database. */
 const role = new Role(site, 'Role', { assumedBy: new ServicePrincipal('lambda.amazonaws.com') })
-role.addToPolicy(new PolicyStatement({
+role.addToPrincipalPolicy(new PolicyStatement({
   actions: ['logs:CreateLogGroup', 'logs:CreateLogStream', 'logs:PutLogEvents'],
   resources: [log.logGroupArn, localLog.logGroupArn],
 }))
-role.addToPolicy(new PolicyStatement({
+role.addToPrincipalPolicy(new PolicyStatement({
   actions: ['rds-db:connect'],
   resources: [site.formatArn({
     service: 'rds-db', resource: 'dbuser', resourceName: `${cluster.attrDbClusterResourceId}/postgres`,
