@@ -1,4 +1,4 @@
-import { App, BootstraplessSynthesizer, CfnOutput, RemovalPolicy, Stack } from 'aws-cdk-lib'
+import { App, LegacyStackSynthesizer, CfnOutput, RemovalPolicy, Stack } from 'aws-cdk-lib'
 import { CfnBudget } from 'aws-cdk-lib/aws-budgets'
 import { CfnDBCluster } from 'aws-cdk-lib/aws-rds'
 
@@ -6,8 +6,8 @@ const ALERT_EMAIL = process.env.ALERT_EMAIL
 if (!ALERT_EMAIL) throw new Error('Put ALERT_EMAIL=you@example.com in the .env file first. The spending alert goes there.')
 
 const app = new App()
-// Nothing here uploads files, so CDK does not need its own storage bucket and roles in the account yet.
-const options = () => ({ env: { region: 'us-east-2' }, synthesizer: new BootstraplessSynthesizer() })
+// Nothing here uploads files, so it deploys as whoever is signed in, without the bucket and roles CDK usually sets up first.
+const options = () => ({ env: { region: 'us-east-2' }, synthesizer: new LegacyStackSynthesizer() })
 
 /** Kept apart from the rest, so that taking the demo down leaves the alert in place. */
 const alerts = new Stack(app, 'TransferLedgerAlerts', options())
@@ -35,6 +35,8 @@ const cluster = new CfnDBCluster(data, 'Cluster', {
   withExpressConfiguration: true,
   // Sleeps after five quiet minutes, and never grows past one unit (about 2 GB of memory).
   serverlessV2ScalingConfiguration: { minCapacity: 0, maxCapacity: 1, secondsUntilAutoPause: 300 },
+  // Needed: without a tag of our own, AWS answers this kind of request with an internal error (seen January 2027).
+  tags: [{ key: 'project', value: 'transfer-ledger' }],
 })
 // The data is made up, so deleting the stack leaves no snapshot behind.
 cluster.applyRemovalPolicy(RemovalPolicy.DESTROY)
