@@ -30,6 +30,13 @@ jobs:
       - run: git diff --exit-code docs/evaluation.md
       # Fails if the batch check misses anything or a book does not balance. The times are not checked.
       - run: npm run scale -- --transfers 500
+      # Builds the AWS setup without an AWS account. Nothing is deployed from here.
+      - run: npm ci --prefix infra
+      - run: npx tsc --project infra
+      - run: cd infra && npx cdk synth --quiet
+        env:
+          ALERT_EMAIL: nobody@example.com
+          CDK_DISABLE_CLI_TELEMETRY: 'true'
   container:
     runs-on: ubuntu-latest
     timeout-minutes: 10

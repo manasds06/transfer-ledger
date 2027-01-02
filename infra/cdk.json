@@ -1,0 +1,5 @@
+{
+  "app": "node --env-file-if-exists=../.env app.ts",
+  "versionReporting": false,
+  "context": { "cli-telemetry": false }
+}

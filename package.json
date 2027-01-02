@@ -17,10 +17,14 @@
     "verify": "node src/verify.ts",
     "reconcile": "node src/nightly.ts",
     "scale": "node src/scale/run.ts",
-    "eval": "node src/eval/run.ts"
+    "eval": "node src/eval/run.ts",
+    "aws:up": "cd infra && npx cdk deploy --all",
+    "aws:check": "infra/check.sh",
+    "aws:down": "cd infra && npx cdk destroy TransferLedgerDatabase && ./leftovers.sh"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
+    "@aws-sdk/rds-signer": "^3.1200.0",
     "express": "^5.3.0",
     "pg": "^8.23.1",
     "react": "^19.3.1",
