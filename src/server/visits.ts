@@ -26,16 +26,31 @@ export type Visits = {
   /** Drops the copies nobody uses any more. */
   cleanUp(): Promise<void>
   close(): Promise<void>
+  /** Somebody is looking at the page and will probably sign in: start getting the data ready. */
+  wake?(): Promise<void> | void
 }
 
-/** Stands in for visits that are still being opened, so the server can answer at once. Requests that need them wait. */
-export function whenReady(opening: Promise<Visits>): Visits {
+/**
+ * Opens the visits when they are first needed, so the server can answer at once. Requests that need them wait.
+ * If opening fails, the next request tries again.
+ */
+export function whenReady(open: () => Promise<Visits>): Visits & { ready(): Promise<Visits> } {
+  let opening: Promise<Visits> | undefined
+  const ready = () => opening ??= open().catch((err: Error) => {
+    opening = undefined
+    throw err
+  })
   return {
-    find: async (token) => (await opening).find(token),
-    start: async () => (await opening).start(),
-    setPerson: async (visit, person) => (await opening).setPerson(visit, person),
-    cleanUp: async () => (await opening).cleanUp(),
-    close: async () => (await opening).close(),
+    ready,
+    wake: () => {
+      ready().then((visits) => visits.wake?.())
+        .catch((err: Error) => console.error('the data could not be prepared:', err.message))
+    },
+    find: async (token) => (await ready()).find(token),
+    start: async () => (await ready()).start(),
+    setPerson: async (visit, person) => (await ready()).setPerson(visit, person),
+    cleanUp: async () => (await ready()).cleanUp(),
+    close: async () => { await (await opening)?.close() },
   }
 }
 
@@ -197,7 +212,9 @@ export async function sandboxVisits(options: SandboxOptions): Promise<Visits & {
   return {
     ...rest,
     refreshIfOld,
+    wake: refreshIfOld, // asking how old it is also wakes a database that sleeps
     start: () => inTurn(async () => {
+      await dropIdle(idleMinutes) // where no timer does it
       const { rows } = await control.query<{ n: number }>('SELECT count(*)::int AS n FROM visits')
       if (rows[0]!.n >= most) await dropIdle(busyMinutes, 1)
       const { rows: after } = await control.query<{ n: number }>('SELECT count(*)::int AS n FROM visits')

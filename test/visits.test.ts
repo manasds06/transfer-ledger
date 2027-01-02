@@ -71,6 +71,17 @@ describe('the public demo', () => {
     expect(await ours('copy')).toHaveLength(1)
   })
 
+  it('drops abandoned copies when somebody new arrives, where no timer does it', async () => {
+    const visits = await open({ idleMinutes: 60 })
+    await visits.start()
+    const [old] = await ours('copy')
+    await age(61)
+    await visits.start()
+    const left = await ours('copy')
+    expect(left).toHaveLength(1)
+    expect(left).not.toContain(old)
+  })
+
   it('when full, makes room by dropping an idle copy but never one in use', async () => {
     const visits = await open({ most: 2, busyMinutes: 15 })
     await Promise.all([visits.start(), visits.start()])
@@ -147,6 +158,8 @@ describe('the public demo', () => {
     expect((await from('2.2.2.2')).status).toBe(200)
     const many = await Promise.all(Array.from({ length: 10 }, () => app.client().send('/session', { headers: { 'x-forwarded-for': '3.3.3.3' } })))
     expect(many.filter((r) => r.status === 429)).toHaveLength(2)
+    const page = await app.client().send('/../', { headers: { 'x-forwarded-for': '3.3.3.3' } })
+    expect(page.status).toBe(429) // the page's own files count too
     expect((await app.client().get('/health')).status).toBe(200)
   })
 })
@@ -242,7 +255,7 @@ describe('two servers on one database', () => {
 describe('a server whose data is not ready yet', () => {
   it('shows the first page at once, and a visitor who signs in waits', async () => {
     let ready!: (visits: Visits) => void
-    const app = await serve(whenReady(new Promise((resolve) => { ready = resolve })))
+    const app = await serve(whenReady(() => new Promise((resolve) => { ready = resolve })))
     closers.unshift(app.close)
     expect((await app.client().get('/health')).status).toBe(200)
     expect((await app.client().get('/session')).body.person).toBeNull()
@@ -251,6 +264,37 @@ describe('a server whose data is not ready yet', () => {
     ready(await open())
     expect((await signingIn).status).toBe(200)
     expect((await visitor.get('/transfers?show=all')).body.rows).toHaveLength(1)
+  })
+
+  it('wakes the database once the page asks who is signed in, and not before', async () => {
+    const opened = vi.fn(() => open())
+    const app = await serve(whenReady(opened))
+    closers.unshift(app.close)
+    const robot = app.client()
+    await robot.get('/health')
+    await robot.get('/wp-login.php')
+    expect(opened).not.toHaveBeenCalled()
+    await robot.get('/session')
+    expect(opened).toHaveBeenCalledTimes(1)
+  })
+
+  it('prepares new data when somebody opens the page a day later, where no timer does it', async () => {
+    const visits = await open()
+    const app = await serve(whenReady(async () => visits))
+    closers.unshift(app.close)
+    const prepared = vi.spyOn(visits, 'wake')
+    await app.client().get('/session')
+    await vi.waitFor(() => expect(prepared).toHaveBeenCalledTimes(1))
+  })
+
+  it('tries again if the data could not be prepared', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const opened = vi.fn(() => open()).mockRejectedValueOnce(new Error('the database is still waking up'))
+    const app = await serve(whenReady(opened))
+    closers.unshift(app.close)
+    const visitor = app.client()
+    expect((await visitor.post('/session', { as: 'Priya Nair' })).status).toBe(500)
+    expect((await visitor.post('/session', { as: 'Priya Nair' })).status).toBe(200)
   })
 })
 

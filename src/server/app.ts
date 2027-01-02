@@ -92,7 +92,7 @@ export function createApp(visits: Visits, options: Options = {}) {
 
   const allowRequest = demo ? limiter(demo.requestsPerMinute, 60_000) : () => true
   const allowCopy = demo ? limiter(demo.copiesPerHour, 3_600_000) : () => true
-  app.use('/api', (req, _res, next) => {
+  app.use((req, _res, next) => { // the page's own files too: sending them is not free everywhere
     if (!allowRequest(req.ip ?? '')) throw new TooMany('That is a lot of requests. Wait a minute, then try again')
     next()
   })
@@ -120,7 +120,9 @@ export function createApp(visits: Visits, options: Options = {}) {
     return { pool: visit.pool, transferId: visit.person.transferId }
   }
 
+  // The page asks for this first. A robot that only reads the page does not, so it never wakes the database.
   app.get('/api/session', (_req, res) => {
+    visits.wake?.()
     const session: Session = { person: visitOf(res)?.person ?? null, aiWording: reword !== undefined, demo: demo !== undefined }
     res.json(session)
   })
