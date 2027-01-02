@@ -1,9 +1,12 @@
-# The database on AWS
+# Running on AWS
 
-Only the database and a spending alert are on AWS so far. The website is not. [infra/app.ts](../infra/app.ts) describes both.
+[infra/app.ts](../infra/app.ts) describes everything: the database, the website and a spending alert. The website is ready but not live yet.
 
 - **Aurora PostgreSQL Serverless**, in Ohio. It sleeps after five quiet minutes, when only storage is billed, and cannot grow past one unit ($0.12 an hour).
 - **No password.** With `DATABASE_LOGIN=aws`, [src/db.ts](../src/db.ts) asks AWS for a token that lasts 15 minutes. The database has a public address, but accepts only AWS identities that have permission.
+- **The website** is the same Express server, run by Lambda as a Web Function. It starts when somebody visits and stops when nobody does. AWS may run two at once at most, and accepts 100 requests a second.
+- **Few permissions.** The website may write its own logs and log in to this one database, and nothing else.
+- **Nothing keeps the database awake.** There are no timers on Lambda. Opening the page wakes the database, makes new data once a day, and the next person to sign in clears away abandoned copies. A robot that only reads the page wakes nothing.
 - **An email at $5 a month.** It counts usage before credits, since credits would otherwise hide it. It warns and does not stop anything.
 
 ## Use it
@@ -12,9 +15,9 @@ Sign in with `aws login`, run `npm ci --prefix infra`, and put `ALERT_EMAIL` in 
 
 | Command | What it does |
 |---|---|
-| `npm run aws:up` | Creates or updates both |
+| `npm run aws:up` | Packages the app, then creates or updates everything |
 | `npm run aws:check` | Tries what the demo needs, with the app's own code, and removes what it made |
-| `npm run aws:down` | Deletes the database and its data, and lists what is left. The free alert stays |
+| `npm run aws:down` | Deletes the website, and the database with its data, and lists what is left. The free alert stays |
 
 ## What was measured
 
