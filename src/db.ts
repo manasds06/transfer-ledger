@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs'
+import { Signer } from '@aws-sdk/rds-signer'
 import pg from 'pg'
 
 export type Pool = pg.Pool
@@ -13,10 +14,25 @@ export const DATABASE_NAME = process.env.LEDGER_DB ?? 'transfer_ledger'
 // Read bigint columns as BigInt, never as a rounded number.
 pg.types.setTypeParser(pg.types.builtins.INT8, BigInt)
 
-export function openPool(database: string, options: pg.PoolConfig = {}): Pool {
+/** How to reach one database: by the address as it is or, with DATABASE_LOGIN=aws, with a token instead of a password. */
+export function connectionTo(database?: string): pg.ClientConfig {
   const url = new URL(DATABASE_URL)
-  url.pathname = `/${database}`
-  const pool = new pg.Pool({ connectionString: url.toString(), ...options })
+  if (database) url.pathname = `/${database}`
+  if (process.env.DATABASE_LOGIN !== 'aws') return { connectionString: url.toString() }
+  const address = { hostname: url.hostname, port: Number(url.port || 5432), username: url.username }
+  const signer = new Signer(address)
+  return {
+    host: address.hostname,
+    port: address.port,
+    user: address.username,
+    database: url.pathname.slice(1),
+    ssl: true, // also checks that the certificate belongs to this address
+    password: () => signer.getAuthToken(), // asked for each new connection, because a token lasts 15 minutes
+  }
+}
+
+export function openPool(database: string, options: pg.PoolConfig = {}): Pool {
+  const pool = new pg.Pool({ ...connectionTo(database), ...options })
   // Without this, losing an idle connection would crash the process.
   pool.on('error', (err) => console.error('database connection lost:', err.message))
   return pool
@@ -59,7 +75,7 @@ export async function withLock<T>(pool: Pool, number: number, work: () => Promis
 }
 
 async function asAdmin<T>(work: (admin: pg.Client) => Promise<T>): Promise<T> {
-  const admin = new pg.Client({ connectionString: DATABASE_URL })
+  const admin = new pg.Client(connectionTo())
   await admin.connect()
   try {
     return await work(admin)
