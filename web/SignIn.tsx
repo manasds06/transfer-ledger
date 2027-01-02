@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { ANALYSTS } from '../src/analysts.ts'
 import type { BookRow } from '../src/server/view.ts'
 import { BooksSheet } from './Books.tsx'
@@ -17,6 +18,12 @@ const EXAMPLE: BookRow[] = [
 
 /** No passwords: everyone is made up, and a visitor plays all of them. */
 export function SignIn({ busy, demo, signIn }: { busy: boolean; demo: boolean; signIn: SignInAs }) {
+  const [slow, setSlow] = useState(false)
+  useEffect(() => {
+    if (!busy) return setSlow(false)
+    const timer = setTimeout(() => setSlow(true), 2_000)
+    return () => clearTimeout(timer)
+  }, [busy])
   return (
     <main className="sign-in">
       <div>
@@ -39,6 +46,7 @@ export function SignIn({ busy, demo, signIn }: { busy: boolean; demo: boolean; s
             <span>Owns an account with something in it that cannot move, and has to choose what happens.</span>
           </li>
         </ul>
+        <p role="status" className="waking">{slow && 'Getting the data ready. After a quiet spell this can take half a minute.'}</p>
         <p className="small-print">
           {demo ? 'You get your own copy of the data, so nobody else sees what you do. It is deleted about two hours after you leave. '
             : 'Everyone on this computer shares the same data. '}
